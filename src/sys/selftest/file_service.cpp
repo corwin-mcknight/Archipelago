@@ -50,6 +50,75 @@ bool writable_hello(uint64_t root) {
            read(hello.handle, 0, sizeof(HELLO), "hello, world!\n", sizeof(HELLO) - 1);
 }
 
+bool boot_routes(uint64_t root) {
+    Endpoint direct, boot, stepped;
+    return request_node(root, OPEN_RIGHTS, "boot/hello.txt", READ_BYTES, 0, &direct) &&
+           request_node(root, OPEN_RIGHTS, "boot", LOOKUP, READ_BYTES, &boot) &&
+           request_node(boot.handle, OPEN_RIGHTS, "hello.txt", READ_BYTES, 0, &stepped) &&
+           read(direct.handle, 0, sizeof(HELLO), HELLO, sizeof(HELLO) - 1) &&
+           read(stepped.handle, 0, sizeof(HELLO), HELLO, sizeof(HELLO) - 1) &&
+           write(direct.handle, 0, "x", READ_ONLY) &&
+           request_node(boot.handle, OPEN_RIGHTS, "hello.txt", LIST, 0, nullptr, ACCESS_DENIED) &&
+           request_node(root, CREATE, "boot", READ_WRITE, 0, nullptr, ALREADY_EXISTS) &&
+           open(root, "boot/", nullptr, INVALID_PATH) && open(root, "boot//hello.txt", nullptr, INVALID_PATH) &&
+           open(root, "boot/../hello", nullptr, INVALID_PATH);
+}
+
+bool mounted_root_listing(uint64_t root) {
+    Endpoint upper_boot;
+    if (!request_node(root, CREATE, "Boot", READ_WRITE, 0, &upper_boot) || !stat(upper_boot.handle, FILE)) {
+        return false;
+    }
+
+    // Long RAM names force a continuation before the mount. Validate the concatenated
+    // pages, allowing the server to choose how many complete entries each page holds.
+    struct ExpectedEntry {
+        const char* name;
+        size_t size;
+        uint8_t kind;
+    };
+    constexpr size_t long_count  = 8;
+    constexpr size_t entry_count = 2 * long_count + 4;
+    char names[2 * long_count][251]{};
+    ExpectedEntry entries[entry_count] = {{"Boot", 4, FILE}, {"Hello", 5, FILE}};
+    for (size_t i = 0; i < 2 * long_count; ++i) {
+        Endpoint child;
+        auto& name = names[i];
+        for (size_t j = 0; j < sizeof(name) - 1; ++j) { name[j] = 'a'; }
+        name[0] = i < long_count ? 'a' : 'z';
+        name[1] = static_cast<char>('0' + i % long_count);
+        if (!request_node(root, CREATE, name, 0, 0, &child)) { return false; }
+        entries[(i < long_count ? 2 : 4) + i] = {name, sizeof(name) - 1, FILE};
+    }
+    entries[long_count + 2] = {"boot", 4, DIRECTORY};
+    entries[long_count + 3] = {"hello", 5, FILE};
+
+    size_t index            = 0;
+    uint64_t cursor         = 0;
+    do {
+        sys_copy_out(HEADER, &cursor, sizeof(cursor));
+        if (!send(root, READ_DIR, 1, sizeof(cursor))) { return false; }
+        const size_t size = receive(root, READ_DIR, 1, 0);
+        size_t at         = HEADER + 12;
+        if (size <= at) { return false; }
+        cursor             = field<uint64_t>(HEADER);
+        const uint32_t end = field<uint32_t>(HEADER + 8);
+        if (end != (cursor == 0 ? 1u : 0u)) { return false; }
+        while (at < size) {
+            if (index >= entry_count || size - at < 3) { return false; }
+            const auto& expected = entries[index];
+            const size_t length  = field<uint16_t>(at);
+            if (length > size - at - 3 || length != expected.size || field<uint8_t>(at + 2) != expected.kind ||
+                !bytes_equal(at + 3, expected.name, length)) {
+                return false;
+            }
+            at += 3 + length;
+            ++index;
+        }
+    } while (cursor != 0);
+    return index == entry_count;
+}
+
 bool nested_nodes(uint64_t root) {
     Endpoint notes, drafts, today, reader;
     return request_node(root, CREATE, "notes", READ_WRITE | CREATE_CHILD, ALL_RIGHTS, &notes) &&
@@ -165,6 +234,10 @@ bool file_service_selftest() {
     }
     if (!writable_hello(root.handle)) {
         sys_print("selftest: two-client /hello failed\n");
+        return false;
+    }
+    if (!boot_routes(root.handle) || !mounted_root_listing(root.handle)) {
+        sys_print("selftest: mount routing or root listing failed\n");
         return false;
     }
     if (!nested_nodes(root.handle) || !list_and_lookup(root.handle)) {

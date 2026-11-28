@@ -65,6 +65,9 @@ uint64_t g_factory;
 uint64_t g_loader_task    = UINT64_MAX;
 uint64_t g_loader_mailbox = UINT64_MAX;
 uint64_t g_load_txid      = 0;
+// Private access to the provider instances outlives the public namespace daemon.
+uint64_t g_ram_root       = UINT64_MAX;
+uint64_t g_initrd_root    = UINT64_MAX;
 static_assert(initrd::BOOTSTRAP_NAME_MAX == NAME_CAP);
 
 bool name_equal(const char* a, size_t a_len, const char* b, size_t b_len) {
@@ -373,21 +376,16 @@ bool bootstrap_archive(const void* bytes, size_t size) {
     return true;
 }
 
-// The original archive moves to the known bootstrap child after image extraction.
-bool endow_file_server(uint64_t vmo, uint64_t size) {
-    size_t slot = 0;
-    for (; slot < MAX_CHILDREN; ++slot) {
-        const auto& child = g_children[slot];
-        if (child.used && name_equal(child.name, child.name_len, fileservice::NAME, sizeof(fileservice::NAME) - 1)) {
-            break;
-        }
+size_t bootstrap_child(const char* name, size_t name_size) {
+    for (size_t i = 0; i < MAX_CHILDREN; ++i) {
+        const auto& child = g_children[i];
+        if (child.used && name_equal(child.name, child.name_len, name, name_size)) { return i; }
     }
-    if (slot == MAX_CHILDREN) {
-        (void)sys_handle_close(vmo);
-        sys_print("coord: FILE SERVER MISSING\n");
-        return false;
-    }
-    const uint64_t mailbox = g_children[slot].mailbox;
+    log_name("coord: missing bootstrap child ", name, name_size);
+    return MAX_CHILDREN;
+}
+
+bool send_archive(uint64_t mailbox, uint64_t vmo, uint64_t size) {
     const abi_message_header header{fileservice::ARCHIVE, 0, fileservice::ARCHIVE_TXID};
     const abi_image_payload payload{size};
     sys_copy_out(0, &header, sizeof(header));
@@ -396,20 +394,23 @@ bool endow_file_server(uint64_t vmo, uint64_t size) {
     const uint64_t sent = sys_channel_send(mailbox, 0, sizeof(header) + sizeof(payload), HANDLE_AT, 1);
     if (sys_is_error(sent)) {
         (void)sys_handle_close(vmo);
-        sys_print("coord: FILE SERVER ENDOWMENT FAILED\n");
         return false;
     }
+    return true;
+}
 
+uint64_t receive_boot_reply(uint64_t mailbox) {
     const uint64_t signals = sys_object_wait(mailbox, ABI_CHANNEL_SIGNAL_READABLE | ABI_CHANNEL_SIGNAL_PEER_CLOSED,
                                              fileservice::STARTUP_TIMEOUT_NS);
-    if (sys_is_error(signals) || (signals & ABI_CHANNEL_SIGNAL_PEER_CLOSED)) {
-        sys_print("coord: FILE SERVER DID NOT BECOME READY\n");
-        return false;
-    }
+    if (sys_is_error(signals) || (signals & ABI_CHANNEL_SIGNAL_PEER_CLOSED)) { return UINT64_MAX; }
+    return sys_channel_recv(mailbox, MSG_AT, MSG_CAP, 0, 0);
+}
+
+bool wait_for_registration(size_t slot) {
     // Registration on this known child's mailbox is its readiness message.
     abi_message_header ready{};
     char name[sizeof(fileservice::NAME) - 1];
-    const uint64_t got = sys_channel_recv(mailbox, MSG_AT, MSG_CAP, 0, 0);
+    const uint64_t got = receive_boot_reply(g_children[slot].mailbox);
     if (got == sizeof(ready) + sizeof(name)) {
         sys_copy_in(&ready, MSG_AT, sizeof(ready));
         sys_copy_in(name, MSG_AT + sizeof(ready), sizeof(name));
@@ -421,6 +422,68 @@ bool endow_file_server(uint64_t vmo, uint64_t size) {
         return false;
     }
     return true;
+}
+
+// Channel endpoints are move-only. Give the provider two independent server ends:
+// init keeps one client capability and gives the namespace daemon the other.
+bool endow_provider(size_t slot, uint64_t& retained_root, uint64_t& namespace_root) {
+    const auto& child = g_children[slot];
+    uint64_t client_ends[2];
+    uint64_t server_ends[2];
+    for (size_t i = 0; i < 2; ++i) {
+        if (sys_is_error(sys_channel_create(PAIR_AT))) {
+            log_name("coord: cannot create root channel for ", child.name, child.name_len);
+            return false;
+        }
+        sys_copy_in(&server_ends[i], PAIR_AT, sizeof(uint64_t));
+        sys_copy_in(&client_ends[i], PAIR_AT + sizeof(uint64_t), sizeof(uint64_t));
+    }
+
+    const abi_message_header header{fileservice::PROVIDER_ROOT, 0, 1};
+    sys_copy_out(0, &header, sizeof(header));
+    sys_copy_out(HANDLE_AT, server_ends, sizeof(server_ends));
+    if (sys_is_error(sys_channel_send(child.mailbox, 0, sizeof(header), HANDLE_AT, 2))) {
+        log_name("coord: root endowment failed for ", child.name, child.name_len);
+        return false;
+    }
+    abi_message_header ready{};
+    if (receive_boot_reply(child.mailbox) == sizeof(ready)) { sys_copy_in(&ready, MSG_AT, sizeof(ready)); }
+    if (ready.opcode != fileservice::PROVIDER_READY || ready.status != 0 || ready.txid != header.txid) {
+        log_name("coord: provider did not become ready: ", child.name, child.name_len);
+        return false;
+    }
+    retained_root  = client_ends[0];
+    namespace_root = client_ends[1];
+    return true;
+}
+
+bool endow_file_server(uint64_t vmo, uint64_t size) {
+    const size_t initrd = bootstrap_child("initrd_fs", sizeof("initrd_fs") - 1);
+    const size_t ram    = bootstrap_child("ramfs", sizeof("ramfs") - 1);
+    const size_t files  = bootstrap_child(fileservice::NAME, sizeof(fileservice::NAME) - 1);
+    if (initrd == MAX_CHILDREN || ram == MAX_CHILDREN || files == MAX_CHILDREN) {
+        (void)sys_handle_close(vmo);
+        return false;
+    }
+    if (!send_archive(g_children[initrd].mailbox, vmo, size)) {
+        sys_print("coord: initrd_fs archive endowment failed\n");
+        return false;
+    }
+
+    // Bootstrap failure tears down all children and exits init, releasing any handles
+    // still in our table, including partially assembled provider endowments.
+    uint64_t roots[2];
+    if (!endow_provider(initrd, g_initrd_root, roots[1]) || !endow_provider(ram, g_ram_root, roots[0])) {
+        return false;
+    }
+    const abi_message_header header{fileservice::NAMESPACE_ROOTS, 0, 1};
+    sys_copy_out(0, &header, sizeof(header));
+    sys_copy_out(HANDLE_AT, roots, sizeof(roots));
+    if (sys_is_error(sys_channel_send(g_children[files].mailbox, 0, sizeof(header), HANDLE_AT, 2))) {
+        sys_print("coord: files namespace endowment failed\n");
+        return false;
+    }
+    return wait_for_registration(files);
 }
 
 // The second bootstrap message is exactly one opaque INITRD VMO. Archive parsing stays here,

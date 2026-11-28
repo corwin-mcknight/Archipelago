@@ -349,14 +349,16 @@ KTEST_CASE(file_archive_index_confines_lookup_and_orders_siblings) {
     fixture.add("a-", "sibling");
     fixture.add("a/z", "child");
     fixture.add("ab", "another sibling");
-    fileservice::Archive index;
+    fileservice::NodeStore index;
     KTEST_REQUIRE_TRUE(index.load(fixture.bytes, fixture.size));
 
     fileservice::NodeId directory;
-    KTEST_REQUIRE_EQUAL(index.lookup(fileservice::ROOT, "boot/a", 6, directory), 0u);
+    KTEST_REQUIRE_EQUAL(index.lookup(fileservice::ROOT, "a", 1, directory), 0u);
     fileservice::NodeId file;
     KTEST_REQUIRE_EQUAL(index.lookup(directory, "z", 1, file), 0u);
     KTEST_EXPECT_EQUAL(index.node(file).entry.size, 5u);
+    KTEST_EXPECT_EQUAL(index.write(file, 0, "x", 1), fileservice::READ_ONLY);
+    KTEST_EXPECT_EQUAL(index.create(fileservice::ROOT, "other", 5, file), fileservice::READ_ONLY);
     KTEST_EXPECT_EQUAL(index.lookup(directory, "../ab", 5, file), fileservice::INVALID_PATH);
     KTEST_EXPECT_EQUAL(index.lookup(directory, "missing/..", 10, file), fileservice::INVALID_PATH);
     KTEST_EXPECT_EQUAL(index.lookup(directory, "ab", 2, file), fileservice::NOT_FOUND);
@@ -374,29 +376,26 @@ KTEST_CASE(file_archive_index_requires_directory_parents) {
     Archive missing;
     missing.add("a/b", "file");
     KTEST_REQUIRE_TRUE(missing.valid());
-    fileservice::Archive missing_parent;
+    fileservice::NodeStore missing_parent;
     KTEST_EXPECT_FALSE(missing_parent.load(missing.bytes, missing.size));
 
     Archive conflict;
     conflict.add("a", "file");
     conflict.add("a/b", "file");
     KTEST_REQUIRE_TRUE(conflict.valid());
-    fileservice::Archive file_parent;
+    fileservice::NodeStore file_parent;
     KTEST_EXPECT_FALSE(file_parent.load(conflict.bytes, conflict.size));
 }
 
 KTEST_CASE(file_nodes_store_bytes_and_nested_children) {
     using namespace fileservice;
-    ::Archive fixture;
-    fixture.add("readme", "boot");
-    fileservice::Archive index;
-    KTEST_REQUIRE_TRUE(index.load(fixture.bytes, fixture.size));
+    fileservice::NodeStore index;
+    KTEST_REQUIRE_TRUE(index.initialize_ram());
     NodeId hello, upper, drafts, today, found;
     KTEST_REQUIRE_EQUAL(index.create(ROOT, "hello", 5, hello), 0u);
     KTEST_REQUIRE_EQUAL(index.create(ROOT, "Hello", 5, upper), 0u);
     KTEST_EXPECT_EQUAL(index.node(ROOT).first_child, upper);
-    KTEST_EXPECT_EQUAL(index.node(upper).next, BOOT);
-    KTEST_EXPECT_EQUAL(index.node(BOOT).next, hello);
+    KTEST_EXPECT_EQUAL(index.node(upper).next, hello);
     KTEST_REQUIRE_EQUAL(index.write(hello, 0, "hello", 5), 0u);
     KTEST_REQUIRE_EQUAL(index.write(hello, 1, "A", 1), 0u);
     KTEST_REQUIRE_EQUAL(index.write(hello, 5, "!", 1), 0u);
@@ -411,17 +410,14 @@ KTEST_CASE(file_nodes_store_bytes_and_nested_children) {
     KTEST_REQUIRE_EQUAL(entry.size, 6u);
     KTEST_EXPECT_EQUAL(__builtin_memcmp(entry.data, "hAllo!", 6), 0);
     KTEST_EXPECT_EQUAL(index.node(upper).entry.size, 0u);
-    KTEST_REQUIRE_EQUAL(index.lookup(BOOT, "readme", 6, found), 0u);
-    KTEST_EXPECT_EQUAL(index.write(found, 0, "x", 1), READ_ONLY);
-    KTEST_EXPECT_EQUAL(index.create(BOOT, "other", 5, found), READ_ONLY);
-    KTEST_EXPECT_EQUAL(index.create(ROOT, "boot", 4, found), ALREADY_EXISTS);
+    KTEST_EXPECT_EQUAL(index.lookup(ROOT, "boot", 4, found), NOT_FOUND);
+    KTEST_REQUIRE_EQUAL(index.create(ROOT, "boot", 4, found), 0u);
 }
 
 KTEST_CASE(file_nodes_grow_preserving_names_and_ids) {
     using namespace fileservice;
-    ::Archive fixture;
-    fileservice::Archive index;
-    KTEST_REQUIRE_TRUE(index.load(fixture.bytes, fixture.size));
+    fileservice::NodeStore index;
+    KTEST_REQUIRE_TRUE(index.initialize_ram());
     NodeId created;
     KTEST_EXPECT_EQUAL(index.create(ROOT, "", 0, created), INVALID_PATH);
     KTEST_EXPECT_EQUAL(index.create(ROOT, "..", 2, created), INVALID_PATH);
@@ -446,9 +442,8 @@ KTEST_CASE(file_nodes_grow_preserving_names_and_ids) {
 
 KTEST_CASE(file_nodes_grow_byte_storage_and_preserve_contents_on_overflow) {
     using namespace fileservice;
-    ::Archive fixture;
-    fileservice::Archive index;
-    KTEST_REQUIRE_TRUE(index.load(fixture.bytes, fixture.size));
+    fileservice::NodeStore index;
+    KTEST_REQUIRE_TRUE(index.initialize_ram());
     NodeId created;
     KTEST_REQUIRE_EQUAL(index.create(ROOT, "log", 3, created), 0u);
     KTEST_EXPECT_EQUAL(index.write(created, UINT64_MAX, "x", 1), INVALID_OFFSET);
