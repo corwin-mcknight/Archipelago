@@ -8,8 +8,6 @@ using NodeId                         = uint32_t;
 constexpr NodeId ROOT                = 1;
 constexpr NodeId BOOT                = 2;
 constexpr size_t MAX_ARCHIVE_ENTRIES = 4096;
-constexpr size_t MAX_CREATED_NODES   = 256;
-constexpr size_t MAX_WRITABLE_BYTES  = 1024 * 1024;
 
 struct Node {
     initrd::Entry entry;
@@ -39,10 +37,10 @@ class Archive {
     uint32_t write(NodeId id, uint64_t offset, const char* bytes, size_t length);
 
    private:
-    Node* nodes_           = nullptr;
-    NodeId count_          = 0;
-    NodeId first_created_  = 0;
-    size_t writable_bytes_ = 0;
+    Node* nodes_          = nullptr;
+    NodeId count_         = 0;
+    NodeId first_created_ = 0;
+    size_t capacity_      = 0;
 };
 
 }  // namespace fileservice

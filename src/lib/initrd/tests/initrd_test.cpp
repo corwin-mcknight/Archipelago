@@ -417,7 +417,7 @@ KTEST_CASE(file_nodes_store_bytes_and_nested_children) {
     KTEST_EXPECT_EQUAL(index.create(ROOT, "boot", 4, found), ALREADY_EXISTS);
 }
 
-KTEST_CASE(file_nodes_reject_invalid_names_depth_and_node_exhaustion) {
+KTEST_CASE(file_nodes_grow_preserving_names_and_ids) {
     using namespace fileservice;
     ::Archive fixture;
     fileservice::Archive index;
@@ -430,17 +430,21 @@ KTEST_CASE(file_nodes_reject_invalid_names_depth_and_node_exhaustion) {
     char longest[initrd::MAX_PATH_BYTES];
     for (char& byte : longest) { byte = 'x'; }
     KTEST_REQUIRE_EQUAL(index.create(ROOT, longest, sizeof(longest), created), 0u);
-    KTEST_EXPECT_EQUAL(index.create(created, "x", 1, created), INVALID_PATH);
-    for (size_t i = 1; i < MAX_CREATED_NODES; ++i) {
+    const NodeId parent = created;
+    KTEST_REQUIRE_EQUAL(index.create(parent, "x", 1, created), 0u);
+    const NodeId nested = created;
+    for (size_t i = 1; i <= 512; ++i) {
         const char name[] = {static_cast<char>('a' + (i / 26) % 26), static_cast<char>('a' + i % 26)};
         KTEST_REQUIRE_EQUAL(index.create(ROOT, name, sizeof(name), created), 0u);
     }
-    KTEST_EXPECT_EQUAL(index.create(ROOT, "extra", 5, created), RESOURCE_EXHAUSTED);
-    KTEST_EXPECT_EQUAL(index.lookup(ROOT, "extra", 5, created), NOT_FOUND);
+    KTEST_REQUIRE_EQUAL(index.lookup(parent, "x", 1, created), 0u);
+    KTEST_EXPECT_EQUAL(created, nested);
+    KTEST_REQUIRE_EQUAL(index.lookup(ROOT, longest, sizeof(longest), created), 0u);
+    KTEST_EXPECT_EQUAL(created, parent);
     KTEST_EXPECT_EQUAL(index.create(ROOT, longest, sizeof(longest), created), ALREADY_EXISTS);
 }
 
-KTEST_CASE(file_nodes_bound_total_bytes_preserving_prior_contents) {
+KTEST_CASE(file_nodes_grow_byte_storage_and_preserve_contents_on_overflow) {
     using namespace fileservice;
     ::Archive fixture;
     fileservice::Archive index;
@@ -450,14 +454,11 @@ KTEST_CASE(file_nodes_bound_total_bytes_preserving_prior_contents) {
     KTEST_EXPECT_EQUAL(index.write(created, UINT64_MAX, "x", 1), INVALID_OFFSET);
     KTEST_REQUIRE_EQUAL(index.write(created, 0, "abc", 3), 0u);
     static constexpr char block[1024] = {};
-    size_t remaining                  = MAX_WRITABLE_BYTES - 3;
-    while (remaining > 0) {
-        const size_t chunk = remaining < sizeof(block) ? remaining : sizeof(block);
-        KTEST_REQUIRE_EQUAL(index.write(ROOT, index.node(ROOT).entry.size, block, chunk), 0u);
-        remaining -= chunk;
+    for (size_t i = 0; i < 1025; ++i) {
+        KTEST_REQUIRE_EQUAL(index.write(ROOT, index.node(ROOT).entry.size, block, sizeof(block)), 0u);
     }
-    KTEST_EXPECT_EQUAL(index.write(created, 1, "xyz", 3), RESOURCE_EXHAUSTED);
-    KTEST_EXPECT_EQUAL(index.write(created, 0, "x", SIZE_MAX), RESOURCE_EXHAUSTED);
+    KTEST_EXPECT_EQUAL(index.node(ROOT).entry.size, 1025u * sizeof(block));
+    KTEST_EXPECT_EQUAL(index.write(created, 1, "x", SIZE_MAX), RESOURCE_EXHAUSTED);
     KTEST_EXPECT_EQUAL(index.write(created, 3, "", 0), 0u);
     KTEST_REQUIRE_EQUAL(index.node(created).entry.size, 3u);
     KTEST_EXPECT_EQUAL(__builtin_memcmp(index.node(created).entry.data, "abc", 3), 0);

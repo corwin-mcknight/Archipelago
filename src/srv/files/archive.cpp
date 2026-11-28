@@ -8,6 +8,20 @@ extern "C" void free(void*);
 namespace fileservice {
 namespace {
 
+// Prefer spare capacity for repeated growth, but retry the exact request if memory is tight.
+template <typename T> T* grow(size_t needed, size_t& capacity) {
+    if (needed > SIZE_MAX / sizeof(T)) { return nullptr; }
+    size_t next = needed;
+    if (capacity <= (SIZE_MAX / sizeof(T)) / 2 && capacity * 2 > needed) { next = capacity * 2; }
+    auto* buffer = static_cast<T*>(malloc(next * sizeof(T)));
+    if (!buffer && next != needed) {
+        next   = needed;
+        buffer = static_cast<T*>(malloc(next * sizeof(T)));
+    }
+    if (buffer) { capacity = next; }
+    return buffer;
+}
+
 size_t length_of(const char* text) {
     size_t length = 0;
     while (text[length] != '\0') { ++length; }
@@ -50,7 +64,7 @@ bool Archive::load(const void* bytes, size_t size) {
         if (result == initrd::Result::ERROR || count == MAX_ARCHIVE_ENTRIES + BOOT + 1) { return false; }
         ++count;
     }
-    auto* nodes = static_cast<Node*>(malloc((count + MAX_CREATED_NODES) * sizeof(Node)));
+    auto* nodes = static_cast<Node*>(malloc(count * sizeof(Node)));
     if (nodes == nullptr) { return false; }
 
     nodes[ROOT]                 = {};
@@ -109,6 +123,7 @@ bool Archive::load(const void* bytes, size_t size) {
     }
     nodes_         = nodes;
     count_         = count;
+    capacity_      = count;
     first_created_ = count;
     return true;
 }
@@ -144,37 +159,41 @@ uint32_t Archive::lookup(NodeId base, const char* path, size_t length, NodeId& f
 
 uint32_t Archive::create(NodeId parent_id, const char* name, size_t length, NodeId& created) {
     if (!writable(parent_id)) { return READ_ONLY; }
-    Node& parent        = nodes_[parent_id];
-    const size_t prefix = parent_id == ROOT ? 0 : length_of(parent.entry.path) + 1;
-    if (prefix > initrd::MAX_PATH_BYTES || length > initrd::MAX_PATH_BYTES - prefix || !valid_component(name, length)) {
-        return INVALID_PATH;
-    }
+    if (length > initrd::MAX_PATH_BYTES || !valid_component(name, length)) { return INVALID_PATH; }
 
-    // The cursor in a directory page names the next child. Inserting a sibling
-    // only changes a link; existing child IDs continue to identify the same nodes.
-    NodeId* link = &parent.first_child;
-    while (*link != 0) {
-        Node& sibling   = nodes_[*link];
-        const int order = compare(name, length, sibling.entry.path + sibling.name_offset);
+    // Keep IDs, not addresses, across growth of the backing array.
+    NodeId previous = 0;
+    NodeId next     = nodes_[parent_id].first_child;
+    while (next != 0) {
+        const Node& sibling = nodes_[next];
+        const int order     = compare(name, length, sibling.entry.path + sibling.name_offset);
         if (order == 0) { return ALREADY_EXISTS; }
         if (order < 0) { break; }
-        link = &sibling.next;
+        previous = next;
+        next     = sibling.next;
     }
-    if (count_ - first_created_ == MAX_CREATED_NODES) { return RESOURCE_EXHAUSTED; }
+    if (count_ == UINT32_MAX) { return RESOURCE_EXHAUSTED; }
+    if (count_ == capacity_) {
+        auto* replacement = grow<Node>(static_cast<size_t>(count_) + 1, capacity_);
+        if (!replacement) { return RESOURCE_EXHAUSTED; }
+        __builtin_memcpy(replacement, nodes_, count_ * sizeof(Node));
+        free(nodes_);
+        nodes_ = replacement;
+    }
 
     const NodeId id = count_++;
     Node& child     = nodes_[id];
     child           = {};
-    if (prefix != 0) {
-        __builtin_memcpy(child.entry.path, parent.entry.path, prefix - 1);
-        child.entry.path[prefix - 1] = '/';
+    __builtin_memcpy(child.entry.path, name, length);
+    child.parent = parent_id;
+    child.next   = next;
+    Node& parent = nodes_[parent_id];
+    if (previous == 0) {
+        parent.first_child = id;
+    } else {
+        nodes_[previous].next = id;
     }
-    __builtin_memcpy(child.entry.path + prefix, name, length);
-    child.name_offset = static_cast<uint16_t>(prefix);
-    child.parent      = parent_id;
-    child.next        = *link;
-    *link             = id;
-    if (child.next == 0) { parent.last_child = id; }
+    if (next == 0) { parent.last_child = id; }
     parent.entry.directory = true;
     created                = id;
     return 0;
@@ -187,26 +206,19 @@ uint32_t Archive::write(NodeId id, uint64_t offset, const char* bytes, size_t le
     if (offset > entry.size) { return INVALID_OFFSET; }
     if (length == 0) { return 0; }
     const size_t start = static_cast<size_t>(offset);
-    // Check the available budget before adding an untrusted length.
-    if (length > (entry.size - start) + (MAX_WRITABLE_BYTES - writable_bytes_)) { return RESOURCE_EXHAUSTED; }
+    if (length > SIZE_MAX - start) { return RESOURCE_EXHAUSTED; }
     const size_t end = start + length;
     auto* data       = const_cast<uint8_t*>(entry.data);
     if (end > node.capacity) {
-        size_t capacity = node.capacity == 0 ? 1 : node.capacity;
-        while (capacity < end) { capacity *= 2; }
-        auto* replacement = static_cast<uint8_t*>(malloc(capacity));
+        auto* replacement = grow<uint8_t>(end, node.capacity);
         if (replacement == nullptr) { return RESOURCE_EXHAUSTED; }
         if (entry.size != 0) { __builtin_memcpy(replacement, data, entry.size); }
         free(data);
-        data          = replacement;
-        entry.data    = replacement;
-        node.capacity = capacity;
+        data       = replacement;
+        entry.data = replacement;
     }
     __builtin_memcpy(data + start, bytes, length);
-    if (end > entry.size) {
-        writable_bytes_ += end - entry.size;
-        entry.size = end;
-    }
+    if (end > entry.size) { entry.size = end; }
     return 0;
 }
 
