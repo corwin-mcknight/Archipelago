@@ -20,6 +20,7 @@ OBJDIR  := $(BUILD_DIR)/obj/test/kernel-testrunner
 RUNNER  := $(OBJDIR)/host-test-runner
 
 INC_KERNEL := -I $(ELFSRC)/include -I $(INITRDSRC)/include -I $(FILESSRC)/include -I $(KSRC)/includes/std -I $(KSRC)/includes
+INC_CRT    := -I $(LIVE_SOURCES)/lib/crt/include
 INC_HOST   := -I $(KSRC)/includes
 
 SAN := -fsanitize=address,undefined -fno-sanitize-recover=all
@@ -55,7 +56,7 @@ endif
 # Every .cpp directly under tests/ is host-tier: the directory is the routing, so there is no list to
 # keep in sync with the kernel build. Tests that need the kernel environment live in tests/freestanding/
 # (compiled only by the kernel); the harness lives in tests/runner/ (compiled with host flags below).
-HOSTED_SRCS := $(wildcard $(HOSTED_DIR)/*.cpp) $(ELFSRC)/tests/elf_loader_test.cpp $(INITRDSRC)/tests/initrd_test.cpp
+HOSTED_SRCS := $(wildcard $(HOSTED_DIR)/*.cpp) $(ELFSRC)/tests/elf_loader_test.cpp $(INITRDSRC)/tests/initrd_test.cpp $(FILESSRC)/tests/namespace_test.cpp
 
 # Kernel logic the hosted tests link against, compiled with the amplifier. Pure data structures and
 # freestanding helpers only -- anything hardware-coupled must be a freestanding (QEMU-tier) test instead.
@@ -82,10 +83,12 @@ pkg_build:
 	@for src in $(AMP_SRCS); do \
 		obj=$(OBJDIR)/$$(basename $$src .cpp).o; \
 		echo "  CXX (amplifier) $$src"; \
-		$(CXX) $(AMP_FLAGS) $(INC_KERNEL) -c $$src -o $$obj || exit 1; \
+		$(CXX) $(AMP_FLAGS) $(INC_KERNEL) $(INC_CRT) -c $$src -o $$obj || exit 1; \
 	done
+	$(CXX) $(AMP_FLAGS) $(INC_KERNEL) $(INC_CRT) -Dmain=files_daemon_main -c $(FILESSRC)/main.cpp -o $(OBJDIR)/files_daemon.o
+	$(CXX) $(AMP_FLAGS) $(INC_KERNEL) $(INC_CRT) -Dmain=ram_provider_main -DINITRD_PROVIDER=0 -c $(FILESSRC)/provider/main.cpp -o $(OBJDIR)/ram_provider.o
 	$(CXX) $(HARNESS_FLAGS) $(INC_HOST) -c $(RUNNER_DIR)/host_runner.cpp -o $(OBJDIR)/host_runner.o
-	$(CXX) $(SAN) $(COV_FLAGS) $(HOST_LINK_FLAGS) $(AMP_OBJS) $(OBJDIR)/host_runner.o -o $(RUNNER)
+	$(CXX) $(SAN) $(COV_FLAGS) $(HOST_LINK_FLAGS) $(AMP_OBJS) $(OBJDIR)/files_daemon.o $(OBJDIR)/ram_provider.o $(OBJDIR)/host_runner.o -o $(RUNNER)
 
 pkg_install:
 	@echo "[plume] Installing host test runner"
