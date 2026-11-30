@@ -46,22 +46,34 @@ bool valid_component(const char* name, size_t size) {
 
 }  // namespace
 
-Archive::~Archive() {
-    for (NodeId id = ROOT; id < count_; ++id) {
-        if (writable(id)) { free(const_cast<uint8_t*>(nodes_[id].entry.data)); }
+NodeStore::~NodeStore() {
+    if (ram_) {
+        for (NodeId id = ROOT; id < count_; ++id) { free(const_cast<uint8_t*>(nodes_[id].entry.data)); }
     }
     free(nodes_);
 }
 
-bool Archive::load(const void* bytes, size_t size) {
+bool NodeStore::initialize_ram() {
+    if (nodes_ != nullptr) { return false; }
+    nodes_ = static_cast<Node*>(malloc((ROOT + 1) * sizeof(Node)));
+    if (nodes_ == nullptr) { return false; }
+    nodes_[ROOT]                 = {};
+    nodes_[ROOT].entry.directory = true;
+    count_                       = ROOT + 1;
+    capacity_                    = count_;
+    ram_                         = true;
+    return true;
+}
+
+bool NodeStore::load(const void* bytes, size_t size) {
     if (nodes_ != nullptr) { return false; }
     initrd::Reader reader(bytes, size);
     initrd::Entry entry;
-    NodeId count = BOOT + 1;
+    NodeId count = ROOT + 1;
     for (;;) {
         auto result = reader.next(entry);
         if (result == initrd::Result::END) { break; }
-        if (result == initrd::Result::ERROR || count == MAX_ARCHIVE_ENTRIES + BOOT + 1) { return false; }
+        if (result == initrd::Result::ERROR || count == MAX_ARCHIVE_ENTRIES + ROOT + 1) { return false; }
         ++count;
     }
     auto* nodes = static_cast<Node*>(malloc(count * sizeof(Node)));
@@ -69,17 +81,8 @@ bool Archive::load(const void* bytes, size_t size) {
 
     nodes[ROOT]                 = {};
     nodes[ROOT].entry.directory = true;
-    nodes[ROOT].first_child = nodes[ROOT].last_child = BOOT;
-    nodes[BOOT]                                      = {};
-    nodes[BOOT].entry.directory                      = true;
-    nodes[BOOT].entry.path[0]                        = 'b';
-    nodes[BOOT].entry.path[1]                        = 'o';
-    nodes[BOOT].entry.path[2]                        = 'o';
-    nodes[BOOT].entry.path[3]                        = 't';
-    nodes[BOOT].parent                               = ROOT;
-
     reader.reset();
-    for (NodeId id = BOOT + 1; id < count; ++id) {
+    for (NodeId id = ROOT + 1; id < count; ++id) {
         if (reader.next(entry) != initrd::Result::ENTRY) {
             free(nodes);
             return false;
@@ -87,10 +90,10 @@ bool Archive::load(const void* bytes, size_t size) {
         const size_t length = length_of(entry.path);
         size_t name_offset  = length;
         while (name_offset != 0 && entry.path[name_offset - 1] != '/') { --name_offset; }
-        NodeId parent = BOOT;
+        NodeId parent = ROOT;
         if (name_offset != 0) {
             // A canonical parent sorts before its descendants. Search all preceding records.
-            NodeId lo = BOOT + 1;
+            NodeId lo = ROOT + 1;
             NodeId hi = id;
             while (lo < hi) {
                 const NodeId mid = lo + (hi - lo) / 2;
@@ -121,14 +124,13 @@ bool Archive::load(const void* bytes, size_t size) {
         }
         directory.last_child = id;
     }
-    nodes_         = nodes;
-    count_         = count;
-    capacity_      = count;
-    first_created_ = count;
+    nodes_    = nodes;
+    count_    = count;
+    capacity_ = count;
     return true;
 }
 
-uint32_t Archive::lookup(NodeId base, const char* path, size_t length, NodeId& found) const {
+uint32_t NodeStore::lookup(NodeId base, const char* path, size_t length, NodeId& found) const {
     if (length == 0 || length > initrd::MAX_PATH_BYTES) { return INVALID_PATH; }
     // Validate the entire path before traversal, including suffixes after a missing component.
     for (size_t start = 0, i = 0; i <= length; ++i) {
@@ -139,7 +141,7 @@ uint32_t Archive::lookup(NodeId base, const char* path, size_t length, NodeId& f
 
     NodeId current = base;
     for (size_t start = 0; start < length;) {
-        if (!writable(current) && !nodes_[current].entry.directory) { return WRONG_KIND; }
+        if (!ram_ && !nodes_[current].entry.directory) { return WRONG_KIND; }
         size_t end = start;
         while (end < length && path[end] != '/') { ++end; }
         NodeId child = nodes_[current].first_child;
@@ -157,8 +159,8 @@ uint32_t Archive::lookup(NodeId base, const char* path, size_t length, NodeId& f
     return 0;
 }
 
-uint32_t Archive::create(NodeId parent_id, const char* name, size_t length, NodeId& created) {
-    if (!writable(parent_id)) { return READ_ONLY; }
+uint32_t NodeStore::create(NodeId parent_id, const char* name, size_t length, NodeId& created) {
+    if (!ram_) { return READ_ONLY; }
     if (length > initrd::MAX_PATH_BYTES || !valid_component(name, length)) { return INVALID_PATH; }
 
     // Keep IDs, not addresses, across growth of the backing array.
@@ -199,8 +201,8 @@ uint32_t Archive::create(NodeId parent_id, const char* name, size_t length, Node
     return 0;
 }
 
-uint32_t Archive::write(NodeId id, uint64_t offset, const char* bytes, size_t length) {
-    if (!writable(id)) { return READ_ONLY; }
+uint32_t NodeStore::write(NodeId id, uint64_t offset, const char* bytes, size_t length) {
+    if (!ram_) { return READ_ONLY; }
     Node& node  = nodes_[id];
     auto& entry = node.entry;
     if (offset > entry.size) { return INVALID_OFFSET; }

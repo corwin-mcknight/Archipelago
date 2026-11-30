@@ -100,7 +100,7 @@ srv/echo:
     - "lib/crt"
 
 srv/files:
-  description: "Read-only userspace initrd file service"
+  description: "Userspace namespace daemon with RAM and initrd filesystem providers"
   supports_live_sources: true
   live_source_path: "srv/files"
   dependencies:
