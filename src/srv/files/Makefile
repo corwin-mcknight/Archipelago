@@ -1,6 +1,6 @@
 TARGET_EXEC ?= files.elf
 BUILD_DIR ?= ./
-OBJ_DIR ?= $(BUILD_DIR)/obj/srv/files
+OBJ_DIR ?= $(BUILD_DIR)/obj/srv/$(basename $(TARGET_EXEC))
 SYSROOT ?= $(BUILD_DIR)/sysroot
 ifeq ($(TARGET_EXEC),files.elf)
 override SRCS := main.cpp

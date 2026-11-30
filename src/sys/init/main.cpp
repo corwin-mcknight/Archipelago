@@ -439,21 +439,26 @@ bool endow_provider(size_t slot, uint64_t& retained_root, uint64_t& namespace_ro
         sys_copy_in(&client_ends[i], PAIR_AT + sizeof(uint64_t), sizeof(uint64_t));
     }
 
-    const abi_message_header header{fileservice::PROVIDER_ROOT, 0, 1};
+    const abi_message_header header{fileservice::PROVIDER_ROOT, 0, slot + 1};
     sys_copy_out(0, &header, sizeof(header));
     sys_copy_out(HANDLE_AT, server_ends, sizeof(server_ends));
     if (sys_is_error(sys_channel_send(child.mailbox, 0, sizeof(header), HANDLE_AT, 2))) {
         log_name("coord: root endowment failed for ", child.name, child.name_len);
         return false;
     }
+    retained_root  = client_ends[0];
+    namespace_root = client_ends[1];
+    return true;
+}
+
+bool wait_for_provider(size_t slot) {
+    const auto& child = g_children[slot];
     abi_message_header ready{};
     if (receive_boot_reply(child.mailbox) == sizeof(ready)) { sys_copy_in(&ready, MSG_AT, sizeof(ready)); }
-    if (ready.opcode != fileservice::PROVIDER_READY || ready.status != 0 || ready.txid != header.txid) {
+    if (ready.opcode != fileservice::PROVIDER_READY || ready.status != 0 || ready.txid != slot + 1) {
         log_name("coord: provider did not become ready: ", child.name, child.name_len);
         return false;
     }
-    retained_root  = client_ends[0];
-    namespace_root = client_ends[1];
     return true;
 }
 
@@ -483,7 +488,8 @@ bool endow_file_server(uint64_t vmo, uint64_t size) {
         sys_print("coord: files namespace endowment failed\n");
         return false;
     }
-    return wait_for_registration(files);
+    // Every child now has its inputs and can make progress independently.
+    return wait_for_provider(initrd) && wait_for_provider(ram) && wait_for_registration(files);
 }
 
 // The second bootstrap message is exactly one opaque INITRD VMO. Archive parsing stays here,

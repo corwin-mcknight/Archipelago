@@ -19,6 +19,7 @@ struct OpenFnode {
 [[clang::no_destroy]] NodeStore store;
 EndpointServer server;
 OpenFnode fnodes[ENDPOINT_LIMIT];
+uint64_t provider_id;  // Assigned by init in the root endowment.
 
 template <typename T> void put(Reply& reply, T value) {
     copy_bytes(reply.bytes + reply.size, &value, sizeof(value));
@@ -121,12 +122,13 @@ uint32_t list_directory(const OpenFnode& endpoint, size_t budget, Reply& reply) 
     const NodeId id       = endpoint.node;
     const auto& directory = store.node(id);
     if (!store.writable() && !directory.entry.directory) { return WRONG_KIND; }
-    const auto cursor = get<uint64_t>(0);
-    if (cursor != 0 && (cursor > UINT32_MAX || !store.contains(static_cast<NodeId>(cursor)) ||
-                        store.node(static_cast<NodeId>(cursor)).parent != id)) {
+    const auto cursor   = get<uint64_t>(0);
+    const auto child_id = static_cast<NodeId>(cursor);
+    if (cursor != 0 &&
+        ((cursor >> 32) != provider_id || !store.contains(child_id) || store.node(child_id).parent != id)) {
         return INVALID_CURSOR;
     }
-    NodeId next = cursor == 0 ? directory.first_child : static_cast<NodeId>(cursor);
+    NodeId next = cursor == 0 ? directory.first_child : child_id;
     reply.size += sizeof(uint64_t) + sizeof(uint32_t);
     const NodeId first = next;
     while (next != 0) {
@@ -145,15 +147,14 @@ uint32_t list_directory(const OpenFnode& endpoint, size_t budget, Reply& reply) 
         reply.size = DATA_AT;
         return UNSUPPORTED;
     }
-    const uint64_t continuation = next;
+    const uint64_t continuation = next == 0 ? 0 : (provider_id << 32) | next;
     const uint32_t end          = next == 0;
     copy_bytes(reply.bytes + DATA_AT, &continuation, sizeof(continuation));
     copy_bytes(reply.bytes + DATA_AT + sizeof(continuation), &end, sizeof(end));
     return 0;
 }
 
-bool prepare_reply(size_t slot, Reply& reply, size_t size) {
-    const auto& endpoint = fnodes[slot];
+bool prepare(const OpenFnode& endpoint, Reply& reply, size_t size) {
     if (size < DATA_AT) { return false; }
     abi_message_header header;
     sys_copy_in(&header, RECEIVE_AT, sizeof(header));
@@ -212,8 +213,35 @@ bool prepare_reply(size_t slot, Reply& reply, size_t size) {
     return true;
 }
 
+bool prepare_reply(size_t slot, Reply& reply, size_t size) { return prepare(fnodes[slot], reply, size); }
+
+uint64_t mount_channel;
+
+// Only the daemon holds the sending end. Each message brings a fresh reply channel,
+// so an allocation or handle-transfer failure cannot close the mount connection.
+void serve_mount() {
+    constexpr OpenFnode root{ROOT, {ALL_RIGHTS, ALL_RIGHTS}, true};
+    for (;;) {
+        const auto got = sys_channel_recv(mount_channel, RECEIVE_AT, MESSAGE_BYTES, HANDLES_AT, 1);
+        if (got == static_cast<uint64_t>(ABI_ERR_PEER_CLOSED)) {
+            server.unbind(EndpointServer::MOUNT_KEY);
+            (void)sys_handle_close(mount_channel);
+            return;
+        }
+        if (sys_is_error(got)) { return; }
+        if ((got >> 32) != 1) { continue; }
+        uint64_t channel;
+        sys_copy_in(&channel, HANDLES_AT, sizeof(channel));
+        Reply reply;
+        reply.handle = NONE;
+        if (prepare(root, reply, static_cast<uint32_t>(got))) { (void)transmit(channel, reply); }
+        if (reply.handle != NONE) { (void)sys_handle_close(reply.handle); }
+        (void)sys_handle_close(channel);
+    }
+}
+
 bool receive_archive() {
-    const uint64_t signals = sys_object_wait(PARENT, READABLE | CLOSED, STARTUP_TIMEOUT_NS);
+    const uint64_t signals = sys_object_wait(PARENT, READABLE | CLOSED, 0);
     if (sys_is_error(signals) || (signals & CLOSED)) { return false; }
     const uint64_t got = sys_channel_recv(PARENT, RECEIVE_AT, MESSAGE_BYTES, HANDLES_AT, 4);
     if (sys_is_error(got)) { return false; }
@@ -238,7 +266,7 @@ bool receive_archive() {
 }
 
 bool attach_roots() {
-    const uint64_t signals = sys_object_wait(PARENT, READABLE | CLOSED, STARTUP_TIMEOUT_NS);
+    const uint64_t signals = sys_object_wait(PARENT, READABLE | CLOSED, 0);
     if (sys_is_error(signals) || (signals & CLOSED)) { return false; }
     const uint64_t got = sys_channel_recv(PARENT, RECEIVE_AT, MESSAGE_BYTES, HANDLES_AT, 2);
     if (sys_is_error(got)) { return false; }
@@ -248,16 +276,16 @@ bool attach_roots() {
     }
     abi_message_header header;
     sys_copy_in(&header, RECEIVE_AT, DATA_AT);
-    if (header.opcode != PROVIDER_ROOT || header.txid != 1 || header.status != 0) {
+    if (header.opcode != PROVIDER_ROOT || header.txid == 0 || header.txid > INT32_MAX || header.status != 0) {
         sys_close_arrived(got, HANDLES_AT);
         return false;
     }
+    provider_id = header.txid;
     uint64_t roots[2];
     sys_copy_in(roots, HANDLES_AT, sizeof(roots));
-    for (const uint64_t root : roots) {
-        if (attach(root, ROOT, {ALL_RIGHTS, ALL_RIGHTS}, true) == ENDPOINT_LIMIT) { return false; }
-    }
-    return true;
+    mount_channel = roots[1];
+    return attach(roots[0], ROOT, {ALL_RIGHTS, ALL_RIGHTS}, true) != ENDPOINT_LIMIT &&
+           server.bind(mount_channel, EndpointServer::MOUNT_KEY, READABLE | CLOSED);
 }
 
 bool startup() {
@@ -278,7 +306,7 @@ bool startup() {
         sys_print("filesystem provider: cannot bind bootstrap roots\n");
         return false;
     }
-    const abi_message_header ready{PROVIDER_READY, 0, 1};
+    const abi_message_header ready{PROVIDER_READY, 0, provider_id};
     sys_copy_out(0, &ready, DATA_AT);
     return !sys_is_error(sys_channel_send(PARENT, 0, DATA_AT, 0, 0));
 }
@@ -287,5 +315,5 @@ bool startup() {
 
 extern "C" int main() {
     if (!startup()) { return 1; }
-    return server.run(prepare_reply);
+    return server.run(prepare_reply, nullptr, nullptr, serve_mount);
 }

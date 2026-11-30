@@ -36,15 +36,62 @@ bool error_reply(Reply& reply, abi_message_header header, uint32_t status) {
     return true;
 }
 
-// Only the daemon uses each private connection. No client reply queue is involved
-// in this round trip; the opened capability itself is transferred to the client.
-bool forward(uint64_t provider, abi_message_header client, uint32_t opcode, size_t size, Reply& reply) {
-    abi_message_header request{opcode, 0, client.txid};
-    sys_copy_out(RECEIVE_AT, &request, DATA_AT);
-    if (sys_is_error(sys_channel_send(provider, RECEIVE_AT, size, 0, 0))) { return false; }
-    const auto signals = sys_object_wait(provider, READABLE | CLOSED, 0);
-    if (sys_is_error(signals) || !(signals & READABLE)) { return false; }
-    const auto got = sys_channel_recv(provider, RECEIVE_AT, MESSAGE_BYTES, HANDLES_AT, 1);
+struct Pending {
+    abi_message_header client;
+    uint32_t opcode;
+    size_t request_size;
+    bool mount_listed;
+    bool waiting_to_send;
+};
+Pending pending[ENDPOINT_LIMIT];
+
+// One private reply channel per request keeps reply failures local to that client.
+bool dispatch(size_t slot, uint64_t provider, Reply& reply) {
+    auto& request      = pending[slot];
+    const auto signals = sys_object_wait(provider, 0, 0);
+    if (sys_is_error(signals) || (signals & CLOSED)) { return false; }
+    if (!(signals & WRITABLE)) {
+        request.waiting_to_send = true;
+        return server.await(slot, provider, WRITABLE, false);
+    }
+
+    uint64_t pair[2];
+    if (sys_is_error(sys_channel_create(HANDLES_AT))) { return error_reply(reply, request.client, RESOURCE_EXHAUSTED); }
+    sys_copy_in(pair, HANDLES_AT, sizeof(pair));
+    if (!server.await(slot, pair[0], READABLE, true)) {
+        (void)sys_handle_close(pair[0]);
+        (void)sys_handle_close(pair[1]);
+        return error_reply(reply, request.client, RESOURCE_EXHAUSTED);
+    }
+    sys_copy_out(RECEIVE_AT, reply.bytes, request.request_size);
+    sys_copy_out(HANDLES_AT, &pair[1], sizeof(pair[1]));
+    request.waiting_to_send = false;
+    if (sys_is_error(sys_channel_send(provider, RECEIVE_AT, request.request_size, HANDLES_AT, 1))) {
+        (void)sys_handle_close(pair[1]);
+        return false;
+    }
+    return true;
+}
+
+bool forward(size_t slot, uint64_t provider, abi_message_header client, uint32_t opcode, size_t size, Reply& reply) {
+    auto& request        = pending[slot];
+    request.client       = client;
+    request.opcode       = opcode;
+    request.request_size = size;
+    sys_copy_in(reply.bytes, RECEIVE_AT, size);
+    const abi_message_header header{opcode, 0, client.txid};
+    copy_bytes(reply.bytes, &header, DATA_AT);
+    return dispatch(slot, provider, reply);
+}
+
+bool merge_listing(bool listed, Reply& reply);
+
+bool resume(size_t slot, uint64_t channel, Reply& reply) {
+    const auto& request = pending[slot];
+    if (request.waiting_to_send) { return dispatch(slot, channel, reply); }
+    const auto client = request.client;
+    const auto opcode = request.opcode;
+    const auto got    = sys_channel_recv(channel, RECEIVE_AT, MESSAGE_BYTES, HANDLES_AT, 1);
     if (sys_is_error(got)) { return false; }
     abi_message_header result{};
     reply.size = static_cast<uint32_t>(got);
@@ -59,10 +106,14 @@ bool forward(uint64_t provider, abi_message_header client, uint32_t opcode, size
     result.opcode = client.opcode;
     copy_bytes(reply.bytes, &result, DATA_AT);
     if (got >> 32) { sys_copy_in(&reply.handle, HANDLES_AT, sizeof(reply.handle)); }
+    if (opcode == LIST_PAGE) { return merge_listing(request.mount_listed, reply); }
+    if (opcode == STAT && reply.size == DATA_AT + 16) {
+        copy_bytes(reply.bytes + DATA_AT + sizeof(uint64_t), &DIRECTORY, sizeof(DIRECTORY));
+    }
     return true;
 }
 
-bool open_node(abi_message_header header, size_t size, Reply& reply) {
+bool open_node(size_t slot, abi_message_header header, size_t size, Reply& reply) {
     const bool legacy   = header.opcode == OPEN;
     const size_t prefix = DATA_AT + (legacy ? 1 : 2) * sizeof(uint32_t);
     if (size < prefix) { return false; }
@@ -71,7 +122,7 @@ bool open_node(abi_message_header header, size_t size, Reply& reply) {
     if (length == 0 || length > MAX_PATH_BYTES) { return error_reply(reply, header, INVALID_PATH); }
     size_t first = 0;
     while (first < length && path[first] != '/') { ++first; }
-    if (compare_boot(path, first) != 0) { return forward(ram_root, header, header.opcode, size, reply); }
+    if (compare_boot(path, first) != 0) { return forward(slot, ram_root, header, header.opcode, size, reply); }
     if (header.opcode == CREATE) {
         if (first != length) { return error_reply(reply, header, INVALID_PATH); }
         const Access root{ALL_RIGHTS, ALL_RIGHTS};
@@ -82,7 +133,7 @@ bool open_node(abi_message_header header, size_t size, Reply& reply) {
         const size_t skip = first + 1;
         if (skip == length) { return error_reply(reply, header, INVALID_PATH); }
         sys_copy_out(RECEIVE_AT + prefix, path + skip, length - skip);
-        return forward(boot_root, header, header.opcode, size - skip, reply);
+        return forward(slot, boot_root, header, header.opcode, size - skip, reply);
     }
     if (legacy) {
         const auto flags = get<uint32_t>(0);
@@ -92,21 +143,24 @@ bool open_node(abi_message_header header, size_t size, Reply& reply) {
         sys_copy_out(RECEIVE_AT + DATA_AT, &mask, sizeof(mask));
         sys_copy_out(RECEIVE_AT + DATA_AT + sizeof(mask), &mask, sizeof(mask));
     }
-    return forward(boot_root, header, OPEN_SELF, DATA_AT + 2 * sizeof(uint32_t), reply);
+    return forward(slot, boot_root, header, OPEN_SELF, DATA_AT + 2 * sizeof(uint32_t), reply);
 }
 
-bool list_root(abi_message_header header, Reply& reply) {
+bool list_root(size_t slot, abi_message_header header, Reply& reply) {
     const auto cursor         = get<uint64_t>(0);
     const uint64_t ram_cursor = cursor & ~MOUNT_LISTED;
     if (cursor == MOUNT_LISTED) { return error_reply(reply, header, INVALID_CURSOR); }
     sys_copy_out(RECEIVE_AT + DATA_AT, &ram_cursor, sizeof(ram_cursor));
     sys_copy_out(RECEIVE_AT + DATA_AT + sizeof(ram_cursor), &PAGE_BUDGET, sizeof(PAGE_BUDGET));
-    if (!forward(ram_root, header, LIST_PAGE, DATA_AT + PAGE_HEADER, reply)) { return false; }
+    pending[slot].mount_listed = (cursor & MOUNT_LISTED) != 0;
+    return forward(slot, ram_root, header, LIST_PAGE, DATA_AT + PAGE_HEADER, reply);
+}
+
+bool merge_listing(bool listed, Reply& reply) {
     if (reply.size == DATA_AT) { return true; }  // Provider error.
     if (reply.size < DATA_AT + PAGE_HEADER || reply.size > PAGE_BUDGET) { return false; }
     auto next      = get<uint64_t>(0);
     const auto end = get<uint32_t>(sizeof(next));
-    bool listed    = (cursor & MOUNT_LISTED) != 0;
     if (!listed) {
         size_t at = DATA_AT + PAGE_HEADER;
         while (at < reply.size) {
@@ -134,7 +188,7 @@ bool list_root(abi_message_header header, Reply& reply) {
     return true;
 }
 
-bool prepare_reply(size_t, Reply& reply, size_t size) {
+bool prepare_reply(size_t slot, Reply& reply, size_t size) {
     if (size < DATA_AT) { return false; }
     abi_message_header header;
     sys_copy_in(&header, RECEIVE_AT, DATA_AT);
@@ -143,8 +197,8 @@ bool prepare_reply(size_t, Reply& reply, size_t size) {
     switch (header.opcode) {
         case OPEN:
         case OPEN_RIGHTS:
-        case CREATE: return open_node(header, size, reply);
-        case READ_DIR: return payload == sizeof(uint64_t) && list_root(header, reply);
+        case CREATE: return open_node(slot, header, size, reply);
+        case READ_DIR: return payload == sizeof(uint64_t) && list_root(slot, header, reply);
         case STAT:
             if (payload != 0) { return false; }
             break;
@@ -156,11 +210,7 @@ bool prepare_reply(size_t, Reply& reply, size_t size) {
             break;
         default: return error_reply(reply, header, UNSUPPORTED);
     }
-    if (!forward(ram_root, header, header.opcode, size, reply)) { return false; }
-    if (header.opcode == STAT && reply.size == DATA_AT + 16) {
-        copy_bytes(reply.bytes + DATA_AT + sizeof(uint64_t), &DIRECTORY, sizeof(DIRECTORY));
-    }
-    return true;
+    return forward(slot, ram_root, header, header.opcode, size, reply);
 }
 
 bool name_matches(size_t size) {
@@ -198,7 +248,7 @@ bool serve_parent() {
 }
 
 bool receive_roots() {
-    const auto signals = sys_object_wait(PARENT, READABLE | CLOSED, STARTUP_TIMEOUT_NS);
+    const auto signals = sys_object_wait(PARENT, READABLE | CLOSED, 0);
     if (sys_is_error(signals) || !(signals & READABLE)) { return false; }
     const auto got = sys_channel_recv(PARENT, RECEIVE_AT, MESSAGE_BYTES, HANDLES_AT, 2);
     if (sys_is_error(got)) { return false; }
@@ -237,5 +287,5 @@ bool startup() {
 
 extern "C" int main() {
     if (!startup()) { return 1; }
-    return server.run(prepare_reply, serve_parent);
+    return server.run(prepare_reply, serve_parent, resume);
 }

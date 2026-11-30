@@ -20,8 +20,9 @@ inline constexpr uint32_t READ_WRITE    = READ_BYTES | APPEND_BYTES | OVERWRITE_
 inline constexpr uint32_t ALL_RIGHTS    = READ_WRITE | LIST | LOOKUP | CREATE_CHILD;
 inline constexpr uint64_t APPEND_OFFSET = UINT64_MAX;
 
-// Private bootstrap messages use txid 1. ARCHIVE carries the archive VMO and exact size;
-// PROVIDER_ROOT carries two independent server ends, NAMESPACE_ROOTS the RAM and initrd clients.
+// ARCHIVE carries the archive VMO and exact size; NAMESPACE_ROOTS carries the RAM and initrd clients.
+// PROVIDER_ROOT endows two server ends. Its txid is a nonzero 31-bit provider instance ID,
+// echoed by PROVIDER_READY and placed in cursor bits 32..62. Bit 63 belongs to the daemon.
 inline constexpr uint32_t PROVIDER_ROOT = 0x46530001, PROVIDER_READY = 0x46530002, NAMESPACE_ROOTS = 0x46530003;
 // Only a private provider root accepts these: open that root with attenuated rights,
 // or list children with a caller-supplied total reply byte budget.

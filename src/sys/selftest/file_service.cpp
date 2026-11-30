@@ -64,7 +64,7 @@ bool boot_routes(uint64_t root) {
            open(root, "boot/../hello", nullptr, INVALID_PATH);
 }
 
-bool mounted_root_listing(uint64_t root) {
+bool mounted_root_listing(uint64_t root, uint64_t boot) {
     Endpoint upper_boot;
     if (!request_node(root, CREATE, "Boot", READ_WRITE, 0, &upper_boot) || !stat(upper_boot.handle, FILE)) {
         return false;
@@ -114,6 +114,13 @@ bool mounted_root_listing(uint64_t root) {
             }
             at += 3 + length;
             ++index;
+        }
+        if (cursor != 0) {
+            // A real RAM continuation must be rejected by the archive, even when node IDs overlap.
+            sys_copy_out(HEADER, &cursor, sizeof(cursor));
+            if (!send(boot, READ_DIR, 1, sizeof(cursor)) || receive(boot, READ_DIR, 1, INVALID_CURSOR) != HEADER) {
+                return false;
+            }
         }
     } while (cursor != 0);
     return index == entry_count;
@@ -236,7 +243,7 @@ bool file_service_selftest() {
         sys_print("selftest: two-client /hello failed\n");
         return false;
     }
-    if (!boot_routes(root.handle) || !mounted_root_listing(root.handle)) {
+    if (!boot_routes(root.handle) || !mounted_root_listing(root.handle, boot.handle)) {
         sys_print("selftest: mount routing or root listing failed\n");
         return false;
     }
