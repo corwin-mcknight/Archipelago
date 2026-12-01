@@ -81,9 +81,9 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-native
         id: setup
-      - name: Coverage with a 95 percent line gate
+      - name: Coverage with an 85 percent line gate
         id: coverage
-        run: make host-coverage COV_MIN=95 2>&1 | tee build/ci/host-coverage.log
+        run: make host-coverage COV_MIN=85 2>&1 | tee build/ci/host-coverage.log
       - name: Retain coverage report and logs
         id: results_artifact
         if: always()

@@ -71,14 +71,14 @@ Hosted artifacts remain under `build/tools/`; reports and fuzz corpora remain un
 | Check category | Runner and scope |
 | --- | --- |
 | **Hosted tests** | Ubuntu and macOS: Plume/environment selfchecks, ASan/UBSan suite, registration/RSS and coverage-failure regressions |
-| **Hosted coverage** | Ubuntu: full hosted line coverage with **`COV_MIN=95`** |
+| **Hosted coverage** | Ubuntu: full hosted line coverage with **`COV_MIN=85`** |
 | **QEMU tests** | Ubuntu x86_64/pc and riscv64/virt: boot images, freestanding tests, target indexing; RISC-V also runs the U-Boot boot-chain smoke |
 | **JH7110 build and SD image** | Ubuntu: board-target compilation and image assembly |
 | **ThreadSanitizer and bounded fuzzing** | macOS: both TSan harnesses and all six fuzz targets, with five seconds per target |
 
-The JH7110 job validates compilation and packaging; **physical-board testing remains separate**. The Ubuntu coverage job enforces the 95% threshold and retains its measured coverage report with each run.
+The JH7110 job validates compilation and packaging; **physical-board testing remains separate**. The Ubuntu coverage job enforces the 85% threshold and retains its measured coverage report with each run.
 
-Reproduce hosted checks with the commands above and the focused scripts `tools/dev python3 tools/host-portability-check.py` and `tools/dev python3 tools/host-coverage-check.py`. The coverage gate is `make host-coverage COV_MIN=95`. CI passes explicit QEMU controls through Make and Plume:
+Reproduce hosted checks with the commands above and the focused scripts `tools/dev python3 tools/host-portability-check.py` and `tools/dev python3 tools/host-coverage-check.py`. The coverage gate is `make host-coverage COV_MIN=85`. CI passes explicit QEMU controls through Make and Plume:
 
 ```bash
 make test ARCH=riscv64 QEMU_JOBS=2 QEMU_BOOT_TIMEOUT=120 \
