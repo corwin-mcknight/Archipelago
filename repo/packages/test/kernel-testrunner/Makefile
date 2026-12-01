@@ -87,8 +87,9 @@ pkg_build:
 	done
 	$(CXX) $(AMP_FLAGS) $(INC_KERNEL) $(INC_CRT) -Dmain=files_daemon_main -c $(FILESSRC)/main.cpp -o $(OBJDIR)/files_daemon.o
 	$(CXX) $(AMP_FLAGS) $(INC_KERNEL) $(INC_CRT) -Dmain=ram_provider_main -DINITRD_PROVIDER=0 -c $(FILESSRC)/provider/main.cpp -o $(OBJDIR)/ram_provider.o
+	$(CXX) $(AMP_FLAGS) $(INC_KERNEL) $(INC_CRT) -Dmain=initrd_provider_main -DINITRD_PROVIDER=1 -c $(FILESSRC)/provider/main.cpp -o $(OBJDIR)/initrd_provider.o
 	$(CXX) $(HARNESS_FLAGS) $(INC_HOST) -c $(RUNNER_DIR)/host_runner.cpp -o $(OBJDIR)/host_runner.o
-	$(CXX) $(SAN) $(COV_FLAGS) $(HOST_LINK_FLAGS) $(AMP_OBJS) $(OBJDIR)/files_daemon.o $(OBJDIR)/ram_provider.o $(OBJDIR)/host_runner.o -o $(RUNNER)
+	$(CXX) $(SAN) $(COV_FLAGS) $(HOST_LINK_FLAGS) $(AMP_OBJS) $(OBJDIR)/files_daemon.o $(OBJDIR)/ram_provider.o $(OBJDIR)/initrd_provider.o $(OBJDIR)/host_runner.o -o $(RUNNER)
 
 pkg_install:
 	@echo "[plume] Installing host test runner"

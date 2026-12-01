@@ -10,6 +10,7 @@
 
 extern "C" int files_daemon_main();
 extern "C" int ram_provider_main();
+extern "C" int initrd_provider_main();
 
 namespace {
 using namespace kernel::obj;
@@ -371,6 +372,84 @@ void drive_file_operations() {
     }
 }
 
+void drive_open_permissions() {
+    const uint32_t restricted[]    = {LOOKUP, READ_BYTES};
+    constexpr char writable_note[] = {WRITE_ACCESS, 0, 0, 0, 'n', 'o', 't', 'e'};
+    constexpr char unknown_flags[] = {2, 0, 0, 0, 'n'};
+    constexpr char nested[]        = {0, 0, 0, 0, 'a', '/', 'b'};
+    switch (phase++) {
+        case 0:
+            request_file(CREATE, 1, READ_WRITE);
+            send(root, {OPEN_SELF, 0, 2}, restricted, sizeof(restricted));
+            break;
+        case 1:
+            KTEST_REQUIRE_EQUAL(sys_handle_close(receive(root, CREATE, 1)), 0u);
+            reader = receive(root, OPEN_SELF, 2);
+            send(root, {OPEN, 0, 3}, writable_note, sizeof(writable_note));
+            send(root, {OPEN, 0, 4}, unknown_flags, sizeof(unknown_flags));
+            send(reader, {OPEN, 0, 5}, nested, sizeof(nested));
+            send(reader, {OPEN_SELF, 0, 6}, restricted, sizeof(restricted));
+            break;
+        case 2:
+            writer = receive(root, OPEN, 3);
+            KTEST_REQUIRE_EQUAL(receive_reply(root, OPEN, 4, UNSUPPORTED), HEADER);
+            KTEST_REQUIRE_EQUAL(receive_reply(reader, OPEN, 5, ACCESS_DENIED), HEADER);
+            KTEST_REQUIRE_EQUAL(receive_reply(reader, OPEN_SELF, 6, UNSUPPORTED), HEADER);
+            write_file(writer, 7, APPEND_OFFSET, "ok");
+            break;
+        case 3:
+            KTEST_REQUIRE_EQUAL(receive_reply(writer, WRITE, 7, 0), HEADER);
+            KTEST_REQUIRE_EQUAL(sys_handle_close(parent), 0u);
+            break;
+        default: KTEST_REQUIRE_TRUE(false);
+    }
+}
+
+void drive_namespace_validation() {
+    constexpr char boot[]   = {0, 0, 0, 0, 0, 0, 0, 0, 'b', 'o', 'o', 't'};
+    constexpr char nested[] = {0, 0, 0, 0, 0, 0, 0, 0, 'b', 'o', 'o', 't', '/', 'x'};
+    switch (phase++) {
+        case 0:
+            send(parent, {ABI_COORD_OP_REGISTER, 0, 2});
+            ram_client = connect_client();
+            send(ram_client, {CREATE, 0, 1}, boot, sizeof(boot));
+            send(ram_client, {CREATE, 0, 2}, nested, sizeof(nested));
+            send(ram_client, {LIST_PAGE, 0, 3});
+            break;
+        case 1:
+            KTEST_REQUIRE_EQUAL(receive_reply(ram_client, CREATE, 1, ALREADY_EXISTS), HEADER);
+            KTEST_REQUIRE_EQUAL(receive_reply(ram_client, CREATE, 2, INVALID_PATH), HEADER);
+            KTEST_REQUIRE_EQUAL(receive_reply(ram_client, LIST_PAGE, 3, UNSUPPORTED), HEADER);
+            KTEST_REQUIRE_FALSE(channel(archive)->signals() & Channel::SIGNAL_READABLE);
+            write_file(ram_client, 4, APPEND_OFFSET, "ok");
+            break;
+        case 2: {
+            KTEST_REQUIRE_EQUAL(receive_reply(ram, WRITE, 4, 0, 1), HEADER + sizeof(uint64_t) + 2);
+            KTEST_REQUIRE_EQUAL(reply_field<uint64_t>(0), APPEND_OFFSET);
+            KTEST_REQUIRE_EQUAL(__builtin_memcmp(ipc + HEADER + sizeof(uint64_t), "ok", 2), 0);
+            uint64_t reply;
+            sys_copy_in(&reply, MESSAGE_BYTES, sizeof(reply));
+            // A stale transaction carrying a capability must close both the capability and the client.
+            const auto cargo = pair();
+            held_reply       = cargo.first;
+            send(reply, {WRITE, 0, 99}, nullptr, 0, &cargo.second, 1);
+            KTEST_REQUIRE_EQUAL(sys_handle_close(reply), 0u);
+            break;
+        }
+        case 3:
+            KTEST_REQUIRE_TRUE(channel(held_reply)->signals() & Channel::SIGNAL_PEER_CLOSED);
+            KTEST_REQUIRE_TRUE(channel(ram_client)->signals() & Channel::SIGNAL_PEER_CLOSED);
+            reader = connect_client();
+            send(reader, {READ, 0, 5});
+            break;
+        case 4:
+            KTEST_REQUIRE_TRUE(channel(reader)->signals() & Channel::SIGNAL_PEER_CLOSED);
+            KTEST_REQUIRE_EQUAL(sys_handle_close(parent), 0u);
+            break;
+        default: KTEST_REQUIRE_TRUE(false);
+    }
+}
+
 void bootstrap(void (*driver)()) {
     advance_peers = driver;
     kernel::testing::expect_registered(Channel::register_type(g_type_registry), "channel registration");
@@ -383,17 +462,45 @@ void bootstrap(void (*driver)()) {
     KTEST_REQUIRE_EQUAL(sys_channel_send(parent, 0, 0, MESSAGE_BYTES, 3), 0u);
 }
 
-void run_provider(void (*driver)(), unsigned expected_phases) {
-    bootstrap(driver);
+void send_provider_roots() {
     const auto retained = pair(), mount = pair();
     root                   = retained.first;
     ram                    = mount.first;
     const uint64_t roots[] = {retained.second, mount.second};
     send(parent, {PROVIDER_ROOT, 0, 1}, nullptr, 0, roots, 2);
+}
+
+void run_provider(void (*driver)(), unsigned expected_phases) {
+    bootstrap(driver);
+    send_provider_roots();
     KTEST_EXPECT_EQUAL(ram_provider_main(), 0);
     KTEST_EXPECT_EQUAL(phase, expected_phases);
     handles.clear();
 }
+// Two zero-filled tar blocks form a valid empty archive.
+alignas(ABI_VM_PAGE_SIZE) char empty_archive[ABI_VM_PAGE_SIZE];
+uint64_t archive_peer;
+
+void drive_readonly_provider() {
+    switch (phase++) {
+        case 0:
+            KTEST_REQUIRE_EQUAL(receive_reply(parent, PROVIDER_READY, 1, 0), HEADER);
+            KTEST_REQUIRE_TRUE(channel(archive_peer)->signals() & Channel::SIGNAL_PEER_CLOSED);
+            request_file(CREATE, 1, READ_WRITE);
+            write_file(root, 2, APPEND_OFFSET, "x");
+            reader = root;
+            read_file(3, 0, 1);
+            break;
+        case 1:
+            KTEST_REQUIRE_EQUAL(receive_reply(root, CREATE, 1, READ_ONLY), HEADER);
+            KTEST_REQUIRE_EQUAL(receive_reply(root, WRITE, 2, READ_ONLY), HEADER);
+            KTEST_REQUIRE_EQUAL(receive_reply(root, READ, 3, WRONG_KIND), HEADER);
+            KTEST_REQUIRE_EQUAL(sys_handle_close(parent), 0u);
+            break;
+        default: KTEST_REQUIRE_TRUE(false);
+    }
+}
+
 void run_daemon(void (*driver)(), unsigned expected_phases, bool fill_ram = false) {
     bootstrap(driver);
     const auto ram_pair = pair(), archive_pair = pair();
@@ -424,6 +531,62 @@ KTEST(files_provider_survives_reply_oom, "files/provider") { run_provider(drive_
 
 KTEST(files_provider_serves_file_operations, "files/provider") {
     run_provider(drive_file_operations, FILE_OPERATION_PHASES);
+}
+
+KTEST(files_provider_legacy_open_obeys_ceiling, "files/provider") { run_provider(drive_open_permissions, 4); }
+
+KTEST(files_namespace_validates_mount_and_provider_messages, "files/namespace") {
+    run_daemon(drive_namespace_validation, 5);
+}
+
+KTEST(files_namespace_rejects_wrong_root_endowment, "files/namespace") {
+    bootstrap(nullptr);
+    const auto ends = pair();
+    send(parent, {PROVIDER_ROOT, 0, 1}, nullptr, 0, &ends.second, 1);
+    KTEST_EXPECT_EQUAL(files_daemon_main(), 1);
+    KTEST_EXPECT_TRUE(channel(ends.first)->signals() & Channel::SIGNAL_PEER_CLOSED);
+    handles.clear();
+}
+
+KTEST(files_provider_rejects_invalid_instance_id, "files/provider") {
+    bootstrap(nullptr);
+    const auto retained = pair(), mount = pair();
+    const uint64_t roots[] = {retained.second, mount.second};
+    send(parent, {PROVIDER_ROOT, 0, 0}, nullptr, 0, roots, 2);
+    KTEST_EXPECT_EQUAL(ram_provider_main(), 1);
+    KTEST_EXPECT_TRUE(channel(retained.first)->signals() & Channel::SIGNAL_PEER_CLOSED);
+    KTEST_EXPECT_TRUE(channel(mount.first)->signals() & Channel::SIGNAL_PEER_CLOSED);
+    handles.clear();
+}
+
+KTEST(files_initrd_provider_mounts_archive_read_only, "files/provider") {
+    bootstrap(drive_readonly_provider);
+    const auto ends = pair();
+    archive_peer    = ends.first;
+    const abi_image_payload image{1024};
+    send(parent, {ARCHIVE, 0, ARCHIVE_TXID}, &image, sizeof(image), &ends.second, 1);
+    send_provider_roots();
+    KTEST_EXPECT_EQUAL(initrd_provider_main(), 0);
+    KTEST_EXPECT_EQUAL(phase, 2u);
+    handles.clear();
+}
+
+KTEST(files_initrd_provider_rejects_missing_size, "files/provider") {
+    bootstrap(nullptr);
+    const auto ends = pair();
+    send(parent, {ARCHIVE, 0, ARCHIVE_TXID}, nullptr, 0, &ends.second, 1);
+    KTEST_EXPECT_EQUAL(initrd_provider_main(), 1);
+    KTEST_EXPECT_TRUE(channel(ends.first)->signals() & Channel::SIGNAL_PEER_CLOSED);
+    handles.clear();
+}
+
+uint64_t sys_vmo_map(uint64_t h, uint64_t address, uint64_t offset, uint64_t length, uint64_t prot) {
+    KTEST_REQUIRE_TRUE(handles.get<Channel>(unpack_handle(h)).is_ok());
+    KTEST_REQUIRE_EQUAL(address, 0u);
+    KTEST_REQUIRE_EQUAL(offset, 0u);
+    KTEST_REQUIRE_EQUAL(length, sizeof(empty_archive));
+    KTEST_REQUIRE_EQUAL(prot, static_cast<uint64_t>(ABI_VM_PROT_READ));
+    return reinterpret_cast<uint64_t>(empty_archive);
 }
 
 char* sys_ipc_base() { return ipc; }

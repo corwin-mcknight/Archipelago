@@ -28,3 +28,12 @@ KTEST_CASE(std_itoa_zero_and_bases) {
     KTEST_EXPECT_EQUAL(buffer16[7], 'F');
     KTEST_EXPECT_EQUAL(buffer16[8], '\0');
 }
+
+KTEST_CASE(std_itoa_invalid_base_writes_terminated_zero) {
+    constexpr unsigned invalid[] = {0, 1, 17};
+    for (unsigned base : invalid) {
+        char buffer[] = "abc";
+        itoa(42, buffer, base);
+        KTEST_EXPECT_ALL(buffer[0] == '0', buffer[1] == '\0', buffer[2] == 'c');
+    }
+}

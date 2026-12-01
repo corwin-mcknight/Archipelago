@@ -79,3 +79,43 @@ KTEST_CASE(sched_thread_keeps_parent_alive) {
 KTEST_CASE_CRASH(sched_thread_rejects_null_parent) { Thread thread(ktl::ref<Task>{}); }
 KTEST_CASE_CRASH(sched_thread_adopting_rejects_null_parent) { Thread thread("idle", {}, uintptr_t{0}); }
 KTEST_CASE_CRASH(sched_thread_spawned_rejects_null_parent) { Thread thread("spawned", {}, 0x40000, 0x80000); }
+
+KTEST_CASE(sched_thread_context_is_local_to_each_thread) {
+    auto task = ktl::make_ref<Task>();
+    Thread first(task), second(task);
+    first.set_saved_sp(0x2000);
+    first.set_kstack_floor(0x1000);
+    first.set_user_stack_pointer(0x9000);
+    first.set_syscall_depth(2);
+    first.set_on_cpu(true);
+    KTEST_EXPECT_ALL(first.on_cpu(), !second.on_cpu(), first.saved_sp() == 0x2000, first.kstack_floor() == 0x1000,
+                     first.user_stack_pointer() == 0x9000, first.syscall_depth() == 2);
+    *first.saved_sp_slot() = 0x1800;
+    first.set_on_cpu(false);
+    KTEST_EXPECT_ALL(!first.on_cpu(), first.saved_sp() == 0x1800, second.saved_sp() == 0,
+                     second.user_stack_pointer() == 0, second.syscall_depth() == 0);
+
+    auto* first_fp  = static_cast<uint8_t*>(first.fpu_area());
+    auto* second_fp = static_cast<uint8_t*>(second.fpu_area());
+    KTEST_EXPECT_EQUAL(reinterpret_cast<uintptr_t>(first_fp) % kernel::arch::FPU_AREA_ALIGN, 0u);
+    first_fp[kernel::arch::FPU_AREA_SIZE - 1] = 0x55;
+    KTEST_EXPECT_EQUAL(second_fp[kernel::arch::FPU_AREA_SIZE - 1], 0u);
+
+    first.set_ready_ts(42);
+    first.stats().last_core = 3;
+    const Thread& observed  = first;
+    KTEST_EXPECT_ALL(observed.ready_ts() == 42, second.ready_ts() == 0, observed.stats().last_core == 3,
+                     second.stats().last_core == thread_stats::NO_CORE);
+}
+
+KTEST_CASE(sched_thread_kill_marker_survives_removal_from_wait_queue) {
+    Thread thread(kernel_task());
+    wait_queue queue;
+    wait_node node;
+    KTEST_EXPECT_ALL(!thread.killed(), thread.parked_queue() == nullptr, thread.parked_node() == nullptr);
+    thread.set_parked(&queue, &node);
+    thread.set_killed();
+    KTEST_EXPECT_ALL(thread.parked_queue() == &queue, thread.parked_node() == &node);
+    thread.set_parked(nullptr, nullptr);
+    KTEST_EXPECT_ALL(thread.killed(), thread.parked_queue() == nullptr, thread.parked_node() == nullptr);
+}

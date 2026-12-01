@@ -1,10 +1,12 @@
 #include <kernel/obj/event.h>
 #include <kernel/obj/type_registry.h>
 #include <kernel/sched/task.h>
+#include <kernel/sched/task_construction.h>
 #include <kernel/sched/thread.h>
 #include <kernel/testing/testing.h>
 
 #include <ktl/ref>
+#include <ktl/string_view>
 #include <ktl/vector>
 
 using namespace kernel::sched;
@@ -61,4 +63,88 @@ KTEST_CASE(sched_task_rejects_foreign_thread) {
     KTEST_EXPECT_ERR(other->add_thread(thread), ktl::errc::invalid_operation);
     KTEST_EXPECT_ERR(owner->add_thread({}), ktl::errc::null_argument);
     KTEST_EXPECT_ALL(owner->thread_count() == 0, other->thread_count() == 0, thread->owner() == owner);
+}
+
+KTEST_CASE(sched_task_exit_closes_thread_creation_and_preserves_first_cause) {
+    auto task   = ktl::make_ref<Task>();
+    auto thread = ktl::make_ref<Thread>(task);
+    KTEST_EXPECT_TRUE(task->state() == task_state::NEW);
+    task->set_state(task_state::RUNNING);
+    KTEST_REQUIRE_TRUE(task->add_thread(thread).is_ok());
+    task->record_exit(abi::syscall::TASK_EXIT_FAULTED, 0x80000001u);
+    task->record_exit(abi::syscall::TASK_EXIT_KILLED, 0);
+    KTEST_EXPECT_EQUAL(task->exit_code(), (abi::syscall::TASK_EXIT_FAULTED << 32) | 0x80000001ull);
+    KTEST_EXPECT_ERR(task->add_thread(ktl::make_ref<Thread>(task)), ktl::errc::invalid_operation);
+    KTEST_EXPECT_EQUAL(task->thread_count(), 1u);
+    task->remove_thread(thread->id());
+    task->set_state(task_state::TERMINATED);
+    KTEST_EXPECT_TRUE(task->state() == task_state::TERMINATED);
+}
+
+KTEST_CASE(sched_task_closing_creation_prevents_admission_before_exit) {
+    auto task = ktl::make_ref<Task>();
+    task->close_thread_creation();
+    KTEST_EXPECT_ERR(task->add_thread(ktl::make_ref<Thread>(task)), ktl::errc::invalid_operation);
+    KTEST_EXPECT_EQUAL(task->thread_count(), 0u);
+}
+
+KTEST_CASE(sched_task_ipc_slots_exhaust_and_reuse_per_task) {
+    Task first, other;
+    for (size_t i = 0; i < IPC_BUFFER_MAX_SLOTS; ++i) {
+        auto slot = first.acquire_ipc_slot();
+        KTEST_REQUIRE_TRUE(slot.has_value());
+        KTEST_EXPECT_EQUAL(*slot, i);
+    }
+    KTEST_EXPECT_FALSE(first.acquire_ipc_slot().has_value());
+    KTEST_EXPECT_EQUAL(other.acquire_ipc_slot().value(), 0u);
+    first.release_ipc_slot(IPC_BUFFER_MAX_SLOTS - 1);
+    first.release_ipc_slot(0);
+    KTEST_EXPECT_EQUAL(first.acquire_ipc_slot().value(), 0u);
+    KTEST_EXPECT_EQUAL(first.acquire_ipc_slot().value(), IPC_BUFFER_MAX_SLOTS - 1);
+    KTEST_EXPECT_FALSE(first.acquire_ipc_slot().has_value());
+}
+
+KTEST_CASE(sched_task_owns_and_bounds_loader_name) {
+    Task task;
+    char name[80];
+    for (auto& c : name) { c = 'a'; }
+    name[sizeof(name) - 1] = 0;
+    task.set_owned_name(name);
+    name[0] = 'b';
+    KTEST_EXPECT_EQUAL(ktl::string_view(task.name()).size(), 63u);
+    KTEST_EXPECT_EQUAL(task.name()[0], 'a');
+    task.set_owned_name("init");
+    KTEST_EXPECT_TRUE(ktl::string_view(task.name()) == "init");
+    task.set_owned_name(nullptr);
+    KTEST_EXPECT_TRUE(ktl::string_view(task.name()).empty());
+}
+
+KTEST_CASE(sched_task_bootstrap_mailbox_pins_peer_until_teardown) {
+    Channel::register_type(g_type_registry).expect("channel registration failed");
+    auto task = ktl::make_ref<Task>();
+    KTEST_UNWRAP(pair, Channel::create());
+    KTEST_EXPECT_FALSE(task->owner_handle().is_valid());
+    auto parent = kernel_task();
+    KTEST_UNWRAP(id, parent->handles().insert(task, RIGHT_READ));
+    task->set_owner_handle(id);
+    KTEST_UNWRAP(child, parent->handles().get<Task>(task->owner_handle(), RIGHT_READ));
+    KTEST_EXPECT_TRUE(child == task);
+    task->set_mailbox(ktl::move(pair.second));
+    KTEST_REQUIRE_TRUE(static_cast<bool>(task->mailbox()));
+    KTEST_EXPECT_TRUE((pair.first->signals() & Channel::SIGNAL_PEER_CLOSED) == 0);
+    task->set_mailbox({});
+    KTEST_EXPECT_TRUE((pair.first->signals() & Channel::SIGNAL_PEER_CLOSED) != 0);
+    KTEST_EXPECT_TRUE(parent->handles().close(task->owner_handle()).is_ok());
+}
+
+KTEST_CASE(sched_task_factory_authority_bound_to_owner) {
+    TaskFactory::register_type(g_type_registry).expect("task factory registration failed");
+    ThreadFactory::register_type(g_type_registry).expect("thread factory registration failed");
+    Task owner, other;
+    KTEST_UNWRAP(task_factory, owner.handles().emplace<TaskFactory>(RIGHT_WRITE | RIGHT_DUPLICATE));
+    KTEST_UNWRAP(thread_factory, owner.handles().emplace<ThreadFactory>(RIGHT_WRITE, owner.id()));
+    KTEST_EXPECT_ERR(owner.handles().get<ThreadFactory>(task_factory), ktl::errc::wrong_type);
+    KTEST_UNWRAP(factory, owner.handles().get<ThreadFactory>(thread_factory, RIGHT_WRITE));
+    KTEST_EXPECT_TRUE(factory->permits(owner.id()));
+    KTEST_EXPECT_FALSE(factory->permits(other.id()));
 }

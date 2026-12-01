@@ -60,3 +60,93 @@ KTEST(sync_lockdep_reclaims_identities, "sync/lockdep") {
     }
     KTEST_EXPECT_EQUAL(current_execution_context().held_count, 0u);
 }
+
+namespace {
+unsigned preemption_calls;
+bool pending_during_callback;
+
+void observe_preemption() {
+    ++preemption_calls;
+    pending_during_callback = current_execution_context().preempt_pending;
+}
+}  // namespace
+
+KTEST(sync_deferred_preemption_waits_for_last_protected_scope, "sync/context") {
+    init_execution_context(0);
+    preemption_calls = 0;
+    set_deferred_preempt_hook(observe_preemption);
+    auto& context = current_execution_context();
+    set_current_thread_id(42);
+    KTEST_EXPECT_EQUAL(context.thread_id, 42u);
+
+    syscall_enter();
+    syscall_enter();
+    KTEST_EXPECT_EQUAL(context.syscall_depth, 2u);
+    KTEST_EXPECT_TRUE(blocking_allowed());
+    interrupt_enter();
+    fault_enter();
+    {
+        critical_irq_section irq;
+        request_preemption();
+        request_preemption();
+        KTEST_EXPECT_EQUAL(context.irq_depth, 1u);
+        KTEST_EXPECT_TRUE(preemption_disabled());
+        syscall_exit();
+        KTEST_EXPECT_EQUAL(context.syscall_depth, 1u);
+        KTEST_EXPECT_FALSE(blocking_allowed());
+    }
+    KTEST_EXPECT_EQUAL(context.irq_depth, 0u);
+    KTEST_EXPECT_FALSE(preemption_disabled());
+    interrupt_exit();
+    KTEST_EXPECT_FALSE(blocking_allowed());
+    KTEST_EXPECT_TRUE(context.preempt_pending);
+    KTEST_EXPECT_EQUAL(preemption_calls, 0u);
+    fault_exit();
+    KTEST_EXPECT_TRUE(blocking_allowed());
+    KTEST_EXPECT_EQUAL(preemption_calls, 1u);
+    KTEST_EXPECT_FALSE(pending_during_callback);
+    syscall_exit();
+    KTEST_EXPECT_EQUAL(context.syscall_depth, 0u);
+    KTEST_EXPECT_EQUAL(preemption_calls, 1u);
+    set_deferred_preempt_hook(nullptr);
+}
+
+KTEST(sync_preemption_request_survives_missing_hook, "sync/context") {
+    init_execution_context(0);
+    set_deferred_preempt_hook(nullptr);
+    preemption_calls = 0;
+    interrupt_enter();
+    request_preemption();
+    interrupt_exit();
+    KTEST_EXPECT_TRUE(current_execution_context().preempt_pending);
+    set_deferred_preempt_hook(observe_preemption);
+    syscall_enter();
+    syscall_exit();
+    KTEST_EXPECT_EQUAL(preemption_calls, 1u);
+    KTEST_EXPECT_FALSE(current_execution_context().preempt_pending);
+    set_deferred_preempt_hook(nullptr);
+}
+
+KTEST(sync_lockdep_retains_only_edges_between_live_locks, "sync/lockdep") {
+    init_execution_context(0);
+    lockdep::reset_for_testing();
+    mutex first;
+    mutex second;
+    {
+        mutex third;
+        for (size_t i = 0; i < 2; ++i) {
+            lock_guard a(first);
+            lock_guard b(second);
+            lock_guard c(third);
+        }
+        KTEST_EXPECT_EQUAL(lockdep::edge_count_for_testing(), 3u);
+    }
+    assert_no_locks_held("guards should have released all locks");
+    KTEST_EXPECT_EQUAL(lockdep::edge_count_for_testing(), 1u);
+    mutex replacement;
+    {
+        lock_guard a(replacement);
+        lock_guard b(first);
+    }
+    KTEST_EXPECT_EQUAL(lockdep::edge_count_for_testing(), 2u);
+}
