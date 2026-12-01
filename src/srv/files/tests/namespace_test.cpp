@@ -52,7 +52,7 @@ void send(uint64_t end, abi_message_header header, const void* payload = nullptr
     KTEST_REQUIRE_EQUAL(sys_channel_send(end, 0, sizeof(header) + length, MESSAGE_BYTES, count), 0u);
 }
 
-uint64_t receive(uint64_t end, uint32_t opcode, uint64_t txid) {
+size_t receive_reply(uint64_t end, uint32_t opcode, uint64_t txid, uint32_t status, size_t handle_count = 0) {
     uint64_t got = sys_channel_recv(end, 0, MESSAGE_BYTES, MESSAGE_BYTES, 1);
     KTEST_REQUIRE_FALSE(sys_is_error(got));
     KTEST_REQUIRE_TRUE(static_cast<uint32_t>(got) >= sizeof(abi_message_header));
@@ -60,8 +60,13 @@ uint64_t receive(uint64_t end, uint32_t opcode, uint64_t txid) {
     sys_copy_in(&header, 0, sizeof(header));
     KTEST_REQUIRE_EQUAL(header.opcode, opcode);
     KTEST_REQUIRE_EQUAL(header.txid, txid);
-    KTEST_REQUIRE_EQUAL(header.status, 0u);
-    KTEST_REQUIRE_EQUAL(got >> 32, 1u);
+    KTEST_REQUIRE_EQUAL(header.status, status);
+    KTEST_REQUIRE_EQUAL(got >> 32, handle_count);
+    return static_cast<uint32_t>(got);
+}
+
+uint64_t receive(uint64_t end, uint32_t opcode, uint64_t txid) {
+    (void)receive_reply(end, opcode, txid, 0, 1);
     uint64_t handle;
     sys_copy_in(&handle, MESSAGE_BYTES, sizeof(handle));
     return handle;
@@ -152,6 +157,220 @@ void drive_provider() {
     }
 }
 
+uint64_t root, writer, reader;
+constexpr char NODE_NAME[]               = "note";
+constexpr size_t HEADER                  = sizeof(abi_message_header);
+constexpr unsigned FILE_OPERATION_PHASES = 10;
+
+void request_file(uint32_t op, uint64_t txid, uint32_t rights) {
+    const uint32_t masks[] = {rights, 0};
+    char payload[sizeof(masks) + sizeof(NODE_NAME) - 1];
+    __builtin_memcpy(payload, masks, sizeof(masks));
+    __builtin_memcpy(payload + sizeof(masks), NODE_NAME, sizeof(NODE_NAME) - 1);
+    send(root, {op, 0, txid}, payload, sizeof(payload));
+}
+
+template <size_t N> void write_file(uint64_t end, uint64_t txid, uint64_t offset, const char (&bytes)[N]) {
+    char payload[sizeof(offset) + N - 1];
+    __builtin_memcpy(payload, &offset, sizeof(offset));
+    __builtin_memcpy(payload + sizeof(offset), bytes, N - 1);
+    send(end, {WRITE, 0, txid}, payload, sizeof(payload));
+}
+
+void read_file(uint64_t txid, uint64_t offset, uint32_t limit) {
+    char payload[sizeof(offset) + sizeof(limit)];
+    __builtin_memcpy(payload, &offset, sizeof(offset));
+    __builtin_memcpy(payload + sizeof(offset), &limit, sizeof(limit));
+    send(reader, {READ, 0, txid}, payload, sizeof(payload));
+}
+
+template <typename T> T reply_field(size_t offset) {
+    T field;
+    sys_copy_in(&field, HEADER + offset, sizeof(field));
+    return field;
+}
+
+constexpr uint64_t MOUNT_LISTED = uint64_t{1} << 63;
+constexpr size_t PAGE_HEADER    = sizeof(uint64_t) + sizeof(uint32_t);
+constexpr size_t ENTRY_HEADER   = sizeof(uint16_t) + sizeof(uint8_t);
+
+void list_root(uint64_t txid, uint64_t cursor) { send(ram_client, {READ_DIR, 0, txid}, &cursor, sizeof(cursor)); }
+
+void request_list_page(uint64_t endpoint, uint64_t txid, uint32_t budget) {
+    const uint64_t cursor = 0;
+    char payload[PAGE_HEADER];
+    __builtin_memcpy(payload, &cursor, sizeof(cursor));
+    __builtin_memcpy(payload + sizeof(cursor), &budget, sizeof(budget));
+    send(endpoint, {LIST_PAGE, 0, txid}, payload, sizeof(payload));
+}
+
+// Names without padding, in the same little-endian wire format used by the provider.
+constexpr char BO[]            = {2, 0, FILE, 'b', 'o'};
+constexpr char BOAT_AND_CAT[]  = {4, 0, FILE, 'b', 'o', 'a', 't', 3, 0, FILE, 'c', 'a', 't'};
+constexpr char BOAT_BOOT_CAT[] = {4,   0,   FILE, 'b', 'o', 'a', 't',  4,   0,   DIRECTORY,
+                                  'b', 'o', 'o',  't', 3,   0,   FILE, 'c', 'a', 't'};
+constexpr char DOG[]           = {3, 0, FILE, 'd', 'o', 'g'};
+constexpr char NOTE[]          = {4, 0, FILE, 'n', 'o', 't', 'e'};
+
+template <size_t N> void provider_page(uint64_t txid, uint64_t cursor, uint64_t next, const char (&entries)[N]) {
+    KTEST_REQUIRE_EQUAL(receive_reply(ram, LIST_PAGE, txid, 0, 1), HEADER + PAGE_HEADER);
+    KTEST_REQUIRE_EQUAL(reply_field<uint64_t>(0), cursor);
+    KTEST_REQUIRE_EQUAL(reply_field<uint32_t>(sizeof(cursor)), MESSAGE_BYTES - ENTRY_HEADER - 4);
+    uint64_t reply;
+    sys_copy_in(&reply, MESSAGE_BYTES, sizeof(reply));
+    const uint32_t end = next == 0;
+    char payload[PAGE_HEADER + N];
+    __builtin_memcpy(payload, &next, sizeof(next));
+    __builtin_memcpy(payload + sizeof(next), &end, sizeof(end));
+    __builtin_memcpy(payload + PAGE_HEADER, entries, N);
+    send(reply, {LIST_PAGE, 0, txid}, payload, sizeof(payload));
+    KTEST_REQUIRE_EQUAL(sys_handle_close(reply), 0u);
+}
+
+template <size_t N>
+uint64_t expect_page(uint64_t endpoint, uint32_t opcode, uint64_t txid, uint64_t next, const char (&entries)[N]) {
+    KTEST_REQUIRE_EQUAL(receive_reply(endpoint, opcode, txid, 0), HEADER + PAGE_HEADER + N);
+    const auto cursor = reply_field<uint64_t>(0);
+    KTEST_REQUIRE_EQUAL(cursor, next);
+    KTEST_REQUIRE_EQUAL(reply_field<uint32_t>(sizeof(cursor)), next ? 0u : 1u);
+    KTEST_REQUIRE_EQUAL(__builtin_memcmp(ipc + HEADER + PAGE_HEADER, entries, N), 0);
+    return cursor;
+}
+
+void drive_pagination() {
+    constexpr uint64_t SECOND = (uint64_t{1} << 32) | 2;
+    constexpr uint64_t THIRD  = (uint64_t{1} << 32) | 3;
+    switch (phase++) {
+        case 0:
+            ram_client = connect_client();
+            list_root(1, 0);
+            break;
+        case 1: provider_page(1, 0, SECOND, BO); break;
+        case 2: list_root(2, expect_page(ram_client, READ_DIR, 1, SECOND, BO)); break;
+        case 3: provider_page(2, SECOND, THIRD, BOAT_AND_CAT); break;
+        case 4: list_root(3, expect_page(ram_client, READ_DIR, 2, THIRD | MOUNT_LISTED, BOAT_BOOT_CAT)); break;
+        case 5: provider_page(3, THIRD, 0, DOG); break;
+        case 6:
+            (void)expect_page(ram_client, READ_DIR, 3, 0, DOG);
+            list_root(4, MOUNT_LISTED);
+            break;
+        case 7:
+            KTEST_REQUIRE_EQUAL(receive_reply(ram_client, READ_DIR, 4, INVALID_CURSOR), HEADER);
+            KTEST_REQUIRE_FALSE(channel(ram)->signals() & Channel::SIGNAL_READABLE);
+            KTEST_REQUIRE_EQUAL(sys_handle_close(parent), 0u);
+            break;
+        default: KTEST_REQUIRE_TRUE(false);
+    }
+}
+
+void drive_backpressure() {
+    switch (phase++) {
+        case 0: {
+            ram_client = connect_client();
+            send(ram_client, {STAT, 0, 1});
+            boot_client            = connect_client();
+            const char open_boot[] = {0, 0, 0, 0, 'b', 'o', 'o', 't', '/', 'a'};
+            send(boot_client, {OPEN, 0, 2}, open_boot, sizeof(open_boot));
+            break;
+        }
+        case 1: {
+            KTEST_REQUIRE_EQUAL(receive_reply(archive, OPEN, 2, 0, 1), HEADER + sizeof(uint32_t) + 1);
+            KTEST_REQUIRE_EQUAL(reply_field<uint32_t>(0), 0u);
+            KTEST_REQUIRE_EQUAL(reply_field<char>(sizeof(uint32_t)), 'a');
+            uint64_t reply;
+            sys_copy_in(&reply, MESSAGE_BYTES, sizeof(reply));
+            const auto node = pair();
+            send(reply, {OPEN, 0, 2}, nullptr, 0, &node.second, 1);
+            KTEST_REQUIRE_EQUAL(sys_handle_close(reply), 0u);
+            break;
+        }
+        case 2:
+            (void)receive(boot_client, OPEN, 2);
+            KTEST_REQUIRE_FALSE(channel(ram_client)->signals() & Channel::SIGNAL_READABLE);
+            for (size_t i = 0; i < Channel::QUEUE_DEPTH; ++i) {
+                KTEST_REQUIRE_EQUAL(sys_channel_recv(ram, 0, MESSAGE_BYTES, 0, 0), 0u);
+            }
+            break;
+        case 3: {
+            const auto reply      = receive(ram, STAT, 1);
+            const uint64_t stat[] = {5, FILE};
+            send(reply, {STAT, 0, 1}, stat, sizeof(stat));
+            KTEST_REQUIRE_EQUAL(sys_handle_close(reply), 0u);
+            break;
+        }
+        case 4:
+            KTEST_REQUIRE_EQUAL(receive_reply(ram_client, STAT, 1, 0), HEADER + 16);
+            KTEST_REQUIRE_EQUAL(reply_field<uint64_t>(0), 5u);
+            KTEST_REQUIRE_EQUAL(reply_field<uint32_t>(sizeof(uint64_t)), DIRECTORY);
+            KTEST_REQUIRE_EQUAL(sys_handle_close(parent), 0u);
+            break;
+        default: KTEST_REQUIRE_TRUE(false);
+    }
+}
+
+void drive_file_operations() {
+    switch (phase++) {
+        case 0: request_file(CREATE, 1, READ_WRITE); break;
+        case 1:
+            writer = receive(root, CREATE, 1);
+            write_file(writer, 2, APPEND_OFFSET, "abcd");
+            write_file(writer, 3, 1, "X");
+            request_file(CREATE, 4, READ_WRITE);
+            break;
+        case 2:
+            KTEST_REQUIRE_EQUAL(receive_reply(writer, WRITE, 2, 0), HEADER);
+            KTEST_REQUIRE_EQUAL(receive_reply(writer, WRITE, 3, 0), HEADER);
+            KTEST_REQUIRE_EQUAL(receive_reply(root, CREATE, 4, ALREADY_EXISTS), HEADER);
+            KTEST_REQUIRE_EQUAL(sys_handle_close(writer), 0u);
+            request_file(OPEN_RIGHTS, 5, READ_BYTES);
+            break;
+        case 3:
+            reader = receive(root, OPEN_RIGHTS, 5);
+            write_file(reader, 6, APPEND_OFFSET, "bad");
+            read_file(7, 1, 2);
+            read_file(8, 4, 1);
+            break;
+        case 4: {
+            KTEST_REQUIRE_EQUAL(receive_reply(reader, WRITE, 6, ACCESS_DENIED), HEADER);
+            KTEST_REQUIRE_EQUAL(receive_reply(reader, READ, 7, 0), HEADER + 2);
+            KTEST_REQUIRE_EQUAL(__builtin_memcmp(ipc + HEADER, "Xc", 2), 0);
+            KTEST_REQUIRE_EQUAL(receive_reply(reader, READ, 8, 0), HEADER);
+            const uint64_t cursor = 0;
+            send(root, {READ_DIR, 0, 9}, &cursor, sizeof(cursor));
+            break;
+        }
+        case 5: {
+            (void)expect_page(root, READ_DIR, 9, 0, NOTE);
+            const uint64_t foreign_cursor = (uint64_t{2} << 32) | 1;
+            send(root, {READ_DIR, 0, 10}, &foreign_cursor, sizeof(foreign_cursor));
+            break;
+        }
+        case 6: {
+            KTEST_REQUIRE_EQUAL(receive_reply(root, READ_DIR, 10, INVALID_CURSOR), HEADER);
+            KTEST_REQUIRE_EQUAL(sys_handle_close(reader), 0u);
+            const uint32_t masks[] = {LIST, 0};
+            send(root, {OPEN_SELF, 0, 11}, masks, sizeof(masks));
+            break;
+        }
+        case 7:
+            reader = receive(root, OPEN_SELF, 11);
+            request_list_page(reader, 12, MESSAGE_BYTES);
+            request_list_page(root, 13, HEADER + PAGE_HEADER + sizeof(NOTE) - 1);
+            request_list_page(root, 14, HEADER + PAGE_HEADER + sizeof(NOTE));
+            break;
+        case 8:
+            KTEST_REQUIRE_EQUAL(receive_reply(reader, LIST_PAGE, 12, UNSUPPORTED), HEADER);
+            KTEST_REQUIRE_EQUAL(receive_reply(root, LIST_PAGE, 13, UNSUPPORTED), HEADER);
+            (void)expect_page(root, LIST_PAGE, 14, 0, NOTE);
+            KTEST_REQUIRE_EQUAL(sys_handle_close(reader), 0u);
+            KTEST_REQUIRE_EQUAL(sys_handle_close(root), 0u);
+            KTEST_REQUIRE_EQUAL(sys_handle_close(ram), 0u);
+            break;
+        case 9: KTEST_REQUIRE_EQUAL(sys_handle_close(parent), 0u); break;
+        default: KTEST_REQUIRE_TRUE(false);
+    }
+}
+
 void bootstrap(void (*driver)()) {
     advance_peers = driver;
     kernel::testing::expect_registered(Channel::register_type(g_type_registry), "channel registration");
@@ -163,29 +382,48 @@ void bootstrap(void (*driver)()) {
     sys_copy_out(MESSAGE_BYTES, self_handles, sizeof(self_handles));
     KTEST_REQUIRE_EQUAL(sys_channel_send(parent, 0, 0, MESSAGE_BYTES, 3), 0u);
 }
-}  // namespace
 
-KTEST(files_namespace_isolates_provider_replies, "files/namespace") {
-    bootstrap(drive_daemon);
-    const auto ram_pair = pair(), archive_pair = pair();
-    ram                    = ram_pair.first;
-    archive                = archive_pair.first;
-    const uint64_t roots[] = {ram_pair.second, archive_pair.second};
-    send(parent, {NAMESPACE_ROOTS, 0, 1}, nullptr, 0, roots, 2);
-    KTEST_EXPECT_EQUAL(files_daemon_main(), 0);
-    KTEST_EXPECT_EQUAL(phase, 7u);
-    handles.clear();
-}
-
-KTEST(files_provider_survives_reply_oom, "files/provider") {
-    bootstrap(drive_provider);
+void run_provider(void (*driver)(), unsigned expected_phases) {
+    bootstrap(driver);
     const auto retained = pair(), mount = pair();
+    root                   = retained.first;
     ram                    = mount.first;
     const uint64_t roots[] = {retained.second, mount.second};
     send(parent, {PROVIDER_ROOT, 0, 1}, nullptr, 0, roots, 2);
     KTEST_EXPECT_EQUAL(ram_provider_main(), 0);
-    KTEST_EXPECT_EQUAL(phase, 3u);
+    KTEST_EXPECT_EQUAL(phase, expected_phases);
     handles.clear();
+}
+void run_daemon(void (*driver)(), unsigned expected_phases, bool fill_ram = false) {
+    bootstrap(driver);
+    const auto ram_pair = pair(), archive_pair = pair();
+    ram     = ram_pair.first;
+    archive = archive_pair.first;
+    if (fill_ram) {
+        for (size_t i = 0; i < Channel::QUEUE_DEPTH; ++i) {
+            KTEST_REQUIRE_EQUAL(sys_channel_send(ram_pair.second, 0, 0, 0, 0), 0u);
+        }
+    }
+    const uint64_t roots[] = {ram_pair.second, archive_pair.second};
+    send(parent, {NAMESPACE_ROOTS, 0, 1}, nullptr, 0, roots, 2);
+    KTEST_EXPECT_EQUAL(files_daemon_main(), 0);
+    KTEST_EXPECT_EQUAL(phase, expected_phases);
+    handles.clear();
+}
+}  // namespace
+
+KTEST(files_namespace_isolates_provider_replies, "files/namespace") { run_daemon(drive_daemon, 7); }
+
+KTEST(files_namespace_lists_boot_once_across_pages, "files/namespace") { run_daemon(drive_pagination, 8); }
+
+KTEST(files_namespace_resumes_forwarding_after_backpressure, "files/namespace") {
+    run_daemon(drive_backpressure, 5, true);
+}
+
+KTEST(files_provider_survives_reply_oom, "files/provider") { run_provider(drive_provider, 3); }
+
+KTEST(files_provider_serves_file_operations, "files/provider") {
+    run_provider(drive_file_operations, FILE_OPERATION_PHASES);
 }
 
 char* sys_ipc_base() { return ipc; }

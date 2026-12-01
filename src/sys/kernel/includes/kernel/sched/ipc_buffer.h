@@ -10,6 +10,7 @@
 #include <ktl/span>
 
 namespace kernel::mm { class vm_aspace; }
+namespace kernel::testing { struct IpcBufferFixture; }
 
 // IPC buffers pin their backing frames. Syscalls access checked offsets through the physmap,
 // so user unmapping cannot invalidate the kernel's view.
@@ -68,6 +69,7 @@ class ipc_buffer {
 
    private:
     friend class IpcRange;
+    friend struct kernel::testing::IpcBufferFixture;
     ktl::ref<kernel::mm::vmo> m_backing;
     uintptr_t m_user_base                    = 0;
     size_t m_pages                           = 0;
