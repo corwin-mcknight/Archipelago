@@ -92,6 +92,40 @@ KTEST_CASE(obj_handle_table_verify_reports_metadata) {
     KTEST_EXPECT_TRUE(verified.rights == (RIGHT_READ | RIGHT_SIGNAL));
 }
 
+KTEST_CASE(obj_handle_table_snapshot_appends_live_metadata) {
+    HandleTable table;
+    KTEST_UNWRAP(closed, table.emplace<TestObjA>(RIGHT_WRITE));
+    KTEST_UNWRAP(live, table.emplace<TestObjA>(RIGHT_READ | RIGHT_WRITE));
+    KTEST_UNWRAP(original, table.get<TestObjA>(live));
+    KTEST_REQUIRE_TRUE(table.close(closed).is_ok());
+    KTEST_REQUIRE_TRUE(table.restrict_rights(live, RIGHT_READ).is_ok());
+
+    ktl::vector<HandleInfo> snapshots;
+    KTEST_REQUIRE_TRUE(table.snapshot(snapshots));
+    KTEST_REQUIRE_EQUAL(snapshots.size(), 1u);
+    KTEST_EXPECT_EQUAL(snapshots[0].id, live);
+    KTEST_EXPECT_EQUAL(snapshots[0].rights, RIGHT_READ);
+    KTEST_EXPECT_EQUAL(snapshots[0].type_id, TEST_TYPE_A);
+    KTEST_EXPECT_EQUAL(snapshots[0].object_id, original->id());
+
+    KTEST_UNWRAP(reused, table.emplace<TestObjB>(RIGHT_SIGNAL));
+    KTEST_UNWRAP(replacement, table.get<TestObjB>(reused));
+    KTEST_REQUIRE_EQUAL(reused.index, closed.index);
+    KTEST_REQUIRE_TRUE(reused.generation != closed.generation);
+    KTEST_REQUIRE_TRUE(table.close(live).is_ok());
+
+    KTEST_REQUIRE_TRUE(table.snapshot(snapshots));
+    KTEST_REQUIRE_EQUAL(snapshots.size(), 2u);
+    KTEST_EXPECT_EQUAL(snapshots[0].id, live);
+    KTEST_EXPECT_EQUAL(snapshots[0].rights, RIGHT_READ);
+    KTEST_EXPECT_EQUAL(snapshots[0].type_id, TEST_TYPE_A);
+    KTEST_EXPECT_EQUAL(snapshots[0].object_id, original->id());
+    KTEST_EXPECT_EQUAL(snapshots[1].id, reused);
+    KTEST_EXPECT_EQUAL(snapshots[1].rights, RIGHT_SIGNAL);
+    KTEST_EXPECT_EQUAL(snapshots[1].type_id, TEST_TYPE_B);
+    KTEST_EXPECT_EQUAL(snapshots[1].object_id, replacement->id());
+}
+
 KTEST_CASE(obj_handle_table_duplicate_ands_rights) {
     HandleTable table;
     KTEST_UNWRAP(src, table.emplace<TestObjA>(RIGHT_READ | RIGHT_WRITE | RIGHT_DUPLICATE));
