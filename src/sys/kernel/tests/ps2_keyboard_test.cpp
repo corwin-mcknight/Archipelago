@@ -50,3 +50,19 @@ KTEST_CASE(ps2_keyboard_discards_pause_sequence) {
     for (uint8_t byte : tail) { EXPECT(decoder.feed(byte) == ps2_keyboard_decoder::none); }
     EXPECT(decoder.feed(0x30) == 'b');
 }
+
+KTEST_CASE(ps2_keyboard_extended_navigation_consumes_one_code) {
+    ps2_keyboard_decoder decoder;
+    struct Key {
+        uint8_t code;
+        int expected;
+    };
+    constexpr Key keys[] = {{0x47, decoder.home}, {0x4b, decoder.arrow_left}, {0x4d, decoder.arrow_right},
+                            {0x4f, decoder.end},  {0x53, decoder.delete_key}, {0x1c, '\n'},
+                            {0x30, decoder.none}};
+    for (const auto& key : keys) {
+        EXPECT(decoder.feed(0xe0) == decoder.none);
+        EXPECT(decoder.feed(key.code) == key.expected);
+        EXPECT(decoder.feed(0x30) == 'b');
+    }
+}

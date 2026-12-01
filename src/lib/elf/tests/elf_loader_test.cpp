@@ -1,6 +1,8 @@
 #include <elf/loader.h>
 #include <kernel/testing/testing.h>
 
+#include <ktl/string_view>
+
 using namespace elf;
 
 KTEST_MODULE("userspace/elf_loader");
@@ -261,5 +263,32 @@ KTEST_CASE(elf_loader_requires_representable_permissions) {
         Image img(2);
         img.phdr(1).p_flags = flags;
         KTEST_EXPECT_TRUE(img.parse().is_ok());
+    }
+}
+
+KTEST_CASE(elf_loader_reports_diagnostics) {
+    struct Diagnostic {
+        elf_error error;
+        const char* message;
+    };
+    constexpr Diagnostic cases[] = {
+        {elf_error::none, "ok"},
+        {elf_error::not_elf, "not an ELF64 image"},
+        {elf_error::wrong_machine, "built for another architecture"},
+        {elf_error::not_executable, "not a static executable"},
+        {elf_error::dynamic, "dynamically linked"},
+        {elf_error::truncated, "truncated"},
+        {elf_error::bad_entry, "entry point outside every executable segment"},
+        {elf_error::no_segments, "no loadable segments"},
+        {elf_error::too_many_segments, "too many loadable segments"},
+        {elf_error::wx_segment, "segment is writable and executable"},
+        {elf_error::unsupported_permissions, "segment is not readable"},
+        {elf_error::unaligned_segment, "segment is not page-aligned"},
+        {elf_error::bad_segment, "malformed segment"},
+        {elf_error::image_too_large, "mapped image exceeds the size ceiling"},
+        {static_cast<elf_error>(255), "?"},
+    };
+    for (const auto& item : cases) {
+        KTEST_EXPECT_EQUAL(ktl::string_view(to_string(item.error)).compare(item.message), 0);
     }
 }

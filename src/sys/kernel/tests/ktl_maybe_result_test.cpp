@@ -213,3 +213,34 @@ KTEST(ktl_result_void_self_move_assignment, "ktl/result") {
     KTEST_REQUIRE_TRUE(err.is_err());
     KTEST_EXPECT_EQUAL(err.unwrap_err().value, -4);
 }
+
+KTEST(ktl_result_assigns_across_active_members, "ktl/result") {
+    using Result = ktl::result<tracking_value, tracking_value>;
+    auto success = Result::ok(tracking_value{42});
+    auto failure = Result::err(tracking_value{17});
+    Result copy(success);
+    copy = failure;
+    KTEST_REQUIRE_TRUE(copy.is_err());
+    KTEST_EXPECT_EQUAL(copy.unwrap_err().value, 17);
+    copy = ktl::move(success);
+    KTEST_REQUIRE_TRUE(copy.is_ok());
+    KTEST_EXPECT_EQUAL(copy.unwrap().value, 42);
+    Result moved(ktl::move(failure));
+    KTEST_REQUIRE_TRUE(moved.is_err());
+    KTEST_EXPECT_EQUAL(moved.unwrap_err().value, 17);
+}
+
+KTEST(ktl_result_void_assigns_across_active_members, "ktl/result") {
+    using Result = ktl::result<void, tracking_value>;
+    auto failure = Result::err(tracking_value{23});
+    Result copy(failure);
+    auto target = Result::ok();
+    target      = copy;
+    KTEST_REQUIRE_TRUE(target.is_err());
+    KTEST_EXPECT_EQUAL(target.unwrap_err().value, 23);
+    target = Result::ok();
+    KTEST_EXPECT_TRUE(target.is_ok());
+    Result moved(ktl::move(copy));
+    KTEST_REQUIRE_TRUE(moved.is_err());
+    KTEST_EXPECT_EQUAL(moved.unwrap_err().value, 23);
+}

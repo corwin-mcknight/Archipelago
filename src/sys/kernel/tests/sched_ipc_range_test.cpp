@@ -1,5 +1,8 @@
 #include <kernel/sched/ipc_buffer.h>
+#include <kernel/testing/test_objects.h>
 #include <kernel/testing/testing.h>
+
+#include "../syscalls/internal.h"
 
 namespace kernel::testing {
 
@@ -63,4 +66,37 @@ KTEST_CASE(ipc_range_checks_empty_and_out_of_bounds_ranges) {
     KTEST_EXPECT_ERR(fixture.buffer.range(UINT64_MAX, 1), ktl::errc::out_of_range);
     const kernel::sched::ipc_buffer uninitialized;
     KTEST_EXPECT_ERR(uninitialized.range(0, 0), ktl::errc::out_of_range);
+}
+
+KTEST_CASE(ipc_range_install_pair_publishes_both_handles_or_neither) {
+    using namespace kernel::testing;
+    using namespace kernel::obj;
+    register_all_test_types();
+    IpcBufferFixture fixture;
+    HandleTable table;
+    constexpr uint64_t sentinel[] = {UINT64_MAX, UINT64_MAX};
+    KTEST_UNWRAP(output, fixture.buffer.range(IpcBufferFixture::PAGE - sizeof(uint64_t), sizeof(sentinel)));
+    output.write(sentinel, sizeof(sentinel));
+    auto first  = ktl::make_ref<TestObjA>();
+    auto second = ktl::make_ref<TestObjB>();
+    uint64_t handles[2]{};
+    for (unsigned missing = 0; missing < 2; ++missing) {
+        ktl::ref<Object> a = first;
+        ktl::ref<Object> b = second;
+        if (missing == 0) {
+            a.reset();
+        } else {
+            b.reset();
+        }
+        KTEST_EXPECT_EQUAL(kernel::syscalls::install_pair(table, a, b, RIGHT_READ, output),
+                           static_cast<uint64_t>(ktl::errc::null_argument));
+        output.read(handles, sizeof(handles));
+        KTEST_EXPECT_ALL(table.count() == 0, handles[0] == sentinel[0], handles[1] == sentinel[1]);
+    }
+    KTEST_EXPECT_EQUAL(kernel::syscalls::install_pair(table, first, second, RIGHT_READ, output), 0u);
+    output.read(handles, sizeof(handles));
+    KTEST_UNWRAP(a, table.get<TestObjA>(unpack_handle(handles[0]), RIGHT_READ));
+    KTEST_UNWRAP(b, table.get<TestObjB>(unpack_handle(handles[1]), RIGHT_READ));
+    KTEST_EXPECT_ALL(a == first, b == second, table.count() == 2);
+    KTEST_EXPECT_ERR(table.verify(unpack_handle(handles[0]), RIGHT_WRITE), ktl::errc::rights_violation);
 }
