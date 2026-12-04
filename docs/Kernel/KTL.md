@@ -12,7 +12,7 @@ Move-only (no copy).
 Supports `push_back`, `pop_back`, `operator[]`, iterators, `size`, `capacity`, `reserve`, and `clear`.
 Variadic `emplace_back` constructs in vector storage and returns `false` without changing the vector if growth fails.
 
-Checked `at`, `front`, and `back` return `maybe<T&>` (`maybe<const T&>` on a const vector). Out-of-range indexes and empty vectors return `nothing`. These accessors require an lvalue vector and no longer copy elements: copy explicitly if the value must survive reallocation or the end of the element's lifetime.
+`at`, `front`, and `back` return `maybe<T&>` (`maybe<const T&>` on a const vector), or `nothing` for an out-of-range index or an empty vector. The reference is valid until the vector reallocates or the element is destroyed.
 
 ### `ktl::deque<T>`
 Block-based queue. `push_back`, `pop_front`, `pop_back`, `back`, `reserve` (pushes within reserved
