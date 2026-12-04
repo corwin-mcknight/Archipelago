@@ -23,6 +23,77 @@ KTEST_CASE(ktl_vector_push_and_index) {
     KTEST_EXPECT_FALSE(vec.at(10).has_value());
 }
 
+KTEST_CASE(ktl_vector_checked_access_borrows_elements) {
+    struct Element {
+        explicit Element(int v) : value(v) {}
+        Element(const Element&) = delete;
+        Element(Element&&)      = default;
+        int value;
+    };
+
+    ktl::vector<Element> vec;
+    const auto& read_only = vec;
+    static_assert(ktl::is_same_v<decltype(vec.at(0)), ktl::maybe<Element&>>);
+    static_assert(ktl::is_same_v<decltype(vec.front()), ktl::maybe<Element&>>);
+    static_assert(ktl::is_same_v<decltype(vec.back()), ktl::maybe<Element&>>);
+    static_assert(ktl::is_same_v<decltype(read_only.at(0)), ktl::maybe<const Element&>>);
+    static_assert(ktl::is_same_v<decltype(read_only.front()), ktl::maybe<const Element&>>);
+    static_assert(ktl::is_same_v<decltype(read_only.back()), ktl::maybe<const Element&>>);
+
+    KTEST_EXPECT_ALL(!vec.front(), !vec.back(), !vec.at(0));
+    KTEST_EXPECT_ALL(!read_only.front(), !read_only.back(), !read_only.at(0));
+    KTEST_REQUIRE_TRUE(vec.push_back(Element{1}));
+    KTEST_REQUIRE_TRUE(vec.push_back(Element{2}));
+
+    auto first = vec.front();
+    auto last  = vec.back();
+    KTEST_REQUIRE_TRUE(first.has_value() && last.has_value());
+    first->value = 10;
+    last->value  = 20;
+    KTEST_EXPECT_ALL(vec[0].value == 10, vec[1].value == 20);
+    KTEST_EXPECT_ALL(!vec.at(vec.size()), !read_only.at(vec.size()));
+    KTEST_EXPECT_TRUE(&vec.at(0).value() == &vec[0]);
+    KTEST_EXPECT_ALL(&read_only.at(1).value() == &vec[1], &read_only.front().value() == &vec[0],
+                     &read_only.back().value() == &vec[1]);
+}
+
+KTEST_CASE(ktl_vector_emplace_constructs_in_place) {
+    struct Counts {
+        int live        = 0;
+        int constructed = 0;
+        int moved       = 0;
+    } counts;
+    struct Element {
+        Counts& counts;
+        int value;
+
+        Element(Counts& c, const int& v) : counts(c), value(v) {
+            ++counts.live;
+            ++counts.constructed;
+        }
+        Element(const Element&) = delete;
+        Element(Element&& other) : counts(other.counts), value(other.value) {
+            ++counts.live;
+            ++counts.moved;
+            other.value = -1;
+        }
+        ~Element() { --counts.live; }
+    };
+
+    ktl::vector<Element> vec;
+    KTEST_REQUIRE_TRUE(vec.reserve(1));
+    KTEST_REQUIRE_TRUE(vec.emplace_back(counts, 42));
+    KTEST_EXPECT_ALL(counts.live == 1, counts.constructed == 1, counts.moved == 0);
+
+    // Growth must not invalidate constructor arguments before using them.
+    KTEST_REQUIRE_TRUE(vec.emplace_back(counts, vec[0].value));
+    KTEST_EXPECT_ALL(vec.size() == 2, vec[0].value == 42, vec[1].value == 42);
+    KTEST_EXPECT_ALL(counts.live == 2, counts.constructed == 2, counts.moved == 1);
+
+    vec.clear();
+    KTEST_EXPECT_EQUAL(counts.live, 0);
+}
+
 KTEST_CASE(ktl_vector_pop_and_clear) {
     ktl::vector<int> vec;
     for (int i = 0; i < 5; ++i) { KTEST_REQUIRE_TRUE(vec.push_back(i)); }
