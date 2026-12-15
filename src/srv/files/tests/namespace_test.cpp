@@ -8,6 +8,8 @@
 #include <kernel/testing/testing.h>
 #include <sys.h>
 
+#include "../endpoint.h"
+
 extern "C" int files_daemon_main();
 extern "C" int ram_provider_main();
 extern "C" int initrd_provider_main();
@@ -24,6 +26,16 @@ uint64_t parent, ram, archive, ram_client, boot_client, held_reply;
 unsigned phase;
 void (*advance_peers)();
 bool fail_next_send;
+
+// The host runner has no VM subsystem. Give each snapshot its own zeroed page,
+// using the real handle table for rights, transfer and lifetime.
+struct SnapshotPage : Object {
+    DECLARE_OBJECT_TYPE(SnapshotPage, type_ids::VMO)
+    SnapshotPage() : Object(TYPE_ID) {}
+    char bytes[ABI_VM_PAGE_SIZE]{};
+};
+bool fail_create, fail_map;
+uint64_t writable_mapping;
 
 uint64_t install(ktl::ref<Channel> end) {
     return pack_handle(handles.insert(ktl::move(end), Channel::DEFAULT_RIGHTS).unwrap());
@@ -372,6 +384,91 @@ void drive_file_operations() {
     }
 }
 
+void check_snapshot(uint64_t txid, const char* expected, size_t length) {
+    KTEST_REQUIRE_EQUAL(receive_reply(reader, SNAPSHOT, txid, 0, 1), HEADER + sizeof(uint64_t));
+    KTEST_EXPECT_EQUAL(reply_field<uint64_t>(0), length);
+    uint64_t handle;
+    sys_copy_in(&handle, MESSAGE_BYTES, sizeof(handle));
+    const auto id = unpack_handle(handle);
+    KTEST_EXPECT_EQUAL(handles.verify(id, 0).unwrap().rights, RIGHT_READ);
+    KTEST_EXPECT_EQUAL(writable_mapping, 0u);
+    auto page = handles.get<SnapshotPage>(id, RIGHT_READ).unwrap();
+    KTEST_EXPECT_EQUAL(__builtin_memcmp(page->bytes, expected, length), 0);
+    KTEST_EXPECT_EQUAL(page->bytes[length], 0);
+    KTEST_REQUIRE_EQUAL(sys_handle_close(handle), 0u);
+}
+
+// One slot belongs to the retained root. Keep every returned handle alive
+// until the next open fails, then read through an existing endpoint.
+void drive_capacity() {
+    constexpr uint32_t masks[] = {READ_BYTES, 0};
+    const auto step = phase++;
+    if (step < ENDPOINT_LIMIT) {
+        if (step) { reader = receive(root, OPEN_SELF, step); }
+        send(root, {OPEN_SELF, 0, step + 1}, masks, sizeof(masks));
+    } else if (step == ENDPOINT_LIMIT) {
+        KTEST_REQUIRE_EQUAL(receive_reply(root, OPEN_SELF, step, RESOURCE_EXHAUSTED), HEADER);
+        read_file(1, 0, 1);
+    } else {
+        KTEST_REQUIRE_EQUAL(receive_reply(reader, READ, 1, 0), HEADER);
+        KTEST_REQUIRE_EQUAL(sys_handle_close(parent), 0u);
+    }
+}
+
+void drive_snapshots() {
+    static size_t baseline;
+    switch (phase++) {
+        case 0:
+            request_file(CREATE, 1, APPEND_BYTES);
+            request_file(OPEN_RIGHTS, 2, READ_BYTES);
+            break;
+        case 1:
+            writer   = receive(root, CREATE, 1);
+            reader   = receive(root, OPEN_RIGHTS, 2);
+            baseline = handles.count();
+            send(writer, {SNAPSHOT, 0, 3});
+            send(reader, {SNAPSHOT, 0, 4});
+            break;
+        case 2:
+            KTEST_REQUIRE_EQUAL(receive_reply(writer, SNAPSHOT, 3, ACCESS_DENIED), HEADER);
+            check_snapshot(4, "", 0);
+            write_file(writer, 5, APPEND_OFFSET, "a\0b");
+            break;
+        case 3:
+            KTEST_REQUIRE_EQUAL(receive_reply(writer, WRITE, 5, 0), HEADER);
+            fail_create = true;
+            fail_map    = true;
+            send(reader, {SNAPSHOT, 0, 6});
+            send(reader, {SNAPSHOT, 0, 7});
+            break;
+        case 4:
+            KTEST_REQUIRE_EQUAL(receive_reply(reader, SNAPSHOT, 6, RESOURCE_EXHAUSTED), HEADER);
+            KTEST_REQUIRE_EQUAL(receive_reply(reader, SNAPSHOT, 7, RESOURCE_EXHAUSTED), HEADER);
+            KTEST_EXPECT_EQUAL(handles.count(), baseline);
+            send(reader, {SNAPSHOT, 0, 8});
+            break;
+        case 5:
+            // Leave the first reply queued while the source changes.
+            write_file(writer, 9, APPEND_OFFSET, "c");
+            break;
+        case 6:
+            KTEST_REQUIRE_EQUAL(receive_reply(writer, WRITE, 9, 0), HEADER);
+            send(reader, {SNAPSHOT, 0, 10});
+            break;
+        case 7:
+            check_snapshot(8, "a\0b", 3);
+            check_snapshot(10, "a\0bc", 4);
+            KTEST_EXPECT_EQUAL(handles.count(), baseline);
+            send(reader, {SNAPSHOT, 0, 11}, "x", 1);
+            break;
+        case 8:
+            KTEST_EXPECT_TRUE(channel(reader)->signals() & Channel::SIGNAL_PEER_CLOSED);
+            KTEST_REQUIRE_EQUAL(sys_handle_close(parent), 0u);
+            break;
+        default: KTEST_REQUIRE_TRUE(false);
+    }
+}
+
 void drive_open_permissions() {
     const uint32_t restricted[]    = {LOOKUP, READ_BYTES};
     constexpr char writable_note[] = {WRITE_ACCESS, 0, 0, 0, 'n', 'o', 't', 'e'};
@@ -490,11 +587,13 @@ void drive_readonly_provider() {
             write_file(root, 2, APPEND_OFFSET, "x");
             reader = root;
             read_file(3, 0, 1);
+            send(root, {SNAPSHOT, 0, 4});
             break;
         case 1:
             KTEST_REQUIRE_EQUAL(receive_reply(root, CREATE, 1, READ_ONLY), HEADER);
             KTEST_REQUIRE_EQUAL(receive_reply(root, WRITE, 2, READ_ONLY), HEADER);
             KTEST_REQUIRE_EQUAL(receive_reply(root, READ, 3, WRONG_KIND), HEADER);
+            KTEST_REQUIRE_EQUAL(receive_reply(root, SNAPSHOT, 4, WRONG_KIND), HEADER);
             KTEST_REQUIRE_EQUAL(sys_handle_close(parent), 0u);
             break;
         default: KTEST_REQUIRE_TRUE(false);
@@ -534,6 +633,16 @@ KTEST(files_provider_serves_file_operations, "files/provider") {
 }
 
 KTEST(files_provider_legacy_open_obeys_ceiling, "files/provider") { run_provider(drive_open_permissions, 4); }
+
+KTEST(files_provider_preserves_handles_at_capacity, "files/provider") {
+    run_provider(drive_capacity, ENDPOINT_LIMIT + 2);
+}
+
+KTEST(files_provider_exports_independent_read_only_snapshots, "files/provider") {
+    kernel::testing::expect_registered(g_type_registry.register_type(type_ids::VMO, "vmo", RIGHT_READ | RIGHT_WRITE),
+                                       "snapshot registration");
+    run_provider(drive_snapshots, 9);
+}
 
 KTEST(files_namespace_validates_mount_and_provider_messages, "files/namespace") {
     run_daemon(drive_namespace_validation, 5);
@@ -580,13 +689,43 @@ KTEST(files_initrd_provider_rejects_missing_size, "files/provider") {
     handles.clear();
 }
 
+uint64_t sys_vmo_create(uint64_t size) {
+    KTEST_REQUIRE_EQUAL(size, ABI_VM_PAGE_SIZE);
+    if (fail_create) {
+        fail_create = false;
+        return static_cast<uint64_t>(ktl::errc::oom);
+    }
+    return pack_handle(handles.emplace<SnapshotPage>(RIGHT_READ | RIGHT_WRITE).unwrap());
+}
+
 uint64_t sys_vmo_map(uint64_t h, uint64_t address, uint64_t offset, uint64_t length, uint64_t prot) {
-    KTEST_REQUIRE_TRUE(handles.get<Channel>(unpack_handle(h)).is_ok());
     KTEST_REQUIRE_EQUAL(address, 0u);
     KTEST_REQUIRE_EQUAL(offset, 0u);
     KTEST_REQUIRE_EQUAL(length, sizeof(empty_archive));
+    if (prot == (ABI_VM_PROT_READ | ABI_VM_PROT_WRITE)) {
+        auto page = handles.get<SnapshotPage>(unpack_handle(h), RIGHT_READ | RIGHT_WRITE).unwrap();
+        if (fail_map) {
+            fail_map = false;
+            return static_cast<uint64_t>(ktl::errc::oom);
+        }
+        KTEST_REQUIRE_EQUAL(writable_mapping, 0u);
+        writable_mapping = reinterpret_cast<uint64_t>(page->bytes);
+        return writable_mapping;
+    }
+    KTEST_REQUIRE_TRUE(handles.get<Channel>(unpack_handle(h)).is_ok());
     KTEST_REQUIRE_EQUAL(prot, static_cast<uint64_t>(ABI_VM_PROT_READ));
     return reinterpret_cast<uint64_t>(empty_archive);
+}
+
+uint64_t sys_vmo_unmap(uint64_t address) {
+    KTEST_REQUIRE_EQUAL(address, writable_mapping);
+    writable_mapping = 0;
+    return 0;
+}
+
+uint64_t sys_handle_restrict(uint64_t handle, uint64_t rights) {
+    auto result = handles.restrict_rights(unpack_handle(handle), rights);
+    return result.is_ok() ? 0 : static_cast<uint64_t>(result.unwrap_err());
 }
 
 char* sys_ipc_base() { return ipc; }

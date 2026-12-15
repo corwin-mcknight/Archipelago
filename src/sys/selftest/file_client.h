@@ -15,6 +15,7 @@ constexpr size_t HEADER      = sizeof(abi_message_header);
 constexpr size_t HANDLES_AT  = MESSAGE_BYTES;
 constexpr uint64_t WAIT_NS   = 1'000'000'000;
 constexpr char WRITER_DONE[] = "file-demo-done";
+constexpr char PROBE_READY[] = "file-probe-ready";
 constexpr char HELLO[]       = "Hello, world!\n";
 
 struct Endpoint {

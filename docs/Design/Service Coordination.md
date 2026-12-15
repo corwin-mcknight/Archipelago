@@ -31,6 +31,12 @@ Init validates the complete uncompressed ustar archive, then discovers bootstrap
 
 Archive structure, bootstrap identities, and every bootstrap ELF are validated before any service starts. A bootstrap failure stops any services already started and exits init. Init copies each selected executable into a temporary VMO, removes its write authority, and hands it to the loader. After extracting the bootstrap programs it unmaps the archive and hands the original read-only VMO and exact byte length to the designated initrd filesystem provider. Init endows both providers and the [[File Service|namespace daemon]] with their channels, then waits for provider readiness and daemon registration before completing bootstrap. IMAGE messages remain available for explicit executable delivery after bootstrap; they are not boot modules.
 
+### Launching a file snapshot
+
+A child may send **LAUNCH** on its bootstrap channel under the current open policy. It transfers one VMO with exactly the Read right and an `abi_image_payload` giving the exact byte count from VMO offset zero. The request has status zero, a nonzero transaction ID and no trailing name. Init checks the size against the loader limit, takes a private copy to isolate the loader from writable aliases, and supplies the fixed task label `user-program`. The label cannot match a bootstrap service name. It carries no authority or proof of file provenance. The caller receives no task or factory handle.
+
+The header-only reply echoes the opcode and transaction ID. Zero means the loader started the child and init bound its mailbox. It does not indicate program completion. Invalid requests, invalid images, exhausted child slots and construction failures return `ABI_ERR_INVALID_OPERATION`. Init releases incoming handles even on failure. As with other coordinator replies, a full or closed mailbox can lose the reply. A timeout leaves the launch outcome unknown, so the caller should avoid automatic retries.
+
 ### Executable loading
 The kernel loads only init, once, from a fixed-layout non-ELF boot image. Init finds the ELF loader in the initrd and bootstraps it using `lib/elf`, then transfers its TaskFactory capability to the service.
 
@@ -50,7 +56,7 @@ The [[IPC Primitives#Messages|message header region]] of the full design maps on
 The kernel never inspects envelopes in transit -- it speaks the convention only where it is itself a peer, as the coordinator's parent mailing its INITRD message.
 
 ## Names and Connections
-The coordinator protocol has two requests: register and connect.
+The coordinator handles two requests for service discovery, REGISTER and CONNECT.
 
 **Register** claims a name -- a flat lowercase string, no hierarchy.
 No handle accompanies it; a name is a claim, not an endpoint.

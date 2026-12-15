@@ -7,7 +7,8 @@ namespace fileservice {
 inline constexpr char NAME[]           = "files";
 inline constexpr size_t MAX_PATH_BYTES = 255;
 inline constexpr size_t MESSAGE_BYTES  = 2048;
-inline constexpr uint32_t OPEN = 1, STAT = 2, READ = 3, READ_DIR = 4, OPEN_RIGHTS = 5, CREATE = 6, WRITE = 7;
+inline constexpr uint32_t OPEN = 1, STAT = 2, READ = 3, READ_DIR = 4, OPEN_RIGHTS = 5, CREATE = 6, WRITE = 7,
+                          SNAPSHOT  = 8;
 inline constexpr uint32_t NOT_FOUND = 1, INVALID_PATH = 2, WRONG_KIND = 3, READ_ONLY = 4, UNSUPPORTED = 5,
                           RESOURCE_EXHAUSTED = 6, INVALID_CURSOR = 7, ACCESS_DENIED = 8, ALREADY_EXISTS = 9,
                           INVALID_OFFSET = 10;
