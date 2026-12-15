@@ -268,6 +268,40 @@ KTEST_CASE(coordinator_boot) {
     KTEST_EXPECT_ALL(echo->exit_code() >> 32 == sys::TASK_EXIT_EXITED, (echo->exit_code() & 0xFFFFFFFF) == 0);
 }
 
+// Drive the shell over real socket ends. Buffered input must drain before EOF,
+// and a command error must leave the next command and its output intact.
+KTEST_CASE(userspace_shell_interactive) {
+    ConsoleStreams streams;
+    auto launched = launch_coordinator(&streams);
+    KTEST_REQUIRE_TRUE(launched.is_ok());
+    auto coordinator = launched.unwrap();
+    constexpr char commands[] =
+        "ls\rls /boot/bin\r\ncat /boot/missing\rwrite /note first line\r"
+        "append /note second line\rcat /notx\be\r";
+    auto wrote = streams.input->write(commands, sizeof(commands) - 1);
+    KTEST_REQUIRE_TRUE(wrote.is_ok());
+    KTEST_REQUIRE_EQUAL(wrote.unwrap(), sizeof(commands) - 1);
+    streams.input.reset();
+
+    using kernel::obj::Socket;
+    for (int i = 0; i < 2000 && !(streams.output->signals() & Socket::SIGNAL_PEER_CLOSED); ++i) { sleep_ticks(1); }
+    KTEST_EXPECT_TRUE(streams.output->signals() & Socket::SIGNAL_PEER_CLOSED);
+    char bytes[1024];
+    auto out = streams.output->read(bytes, sizeof(bytes));
+    KTEST_REQUIRE_TRUE(out.is_ok());
+    ktl::string_view text(bytes, out.unwrap());
+    KTEST_EXPECT_TRUE(text.starts_with("Archipelago userspace shell."));
+    const char* expected[] = {"archipelago> ls\nboot/\narchipelago> ls /boot/bin\n", "shell.elf\n",
+                              "cat /boot/missing\nshell: not found\narchipelago> write",
+                              "first line\nsecond line\narchipelago> "};
+    for (const auto needle : expected) {
+        bool found = false;
+        for (size_t i = 0; i < text.size() && !found; ++i) { found = text.substr(i).starts_with(needle); }
+        KTEST_EXPECT_TRUE(found);
+    }
+    KTEST_EXPECT_TRUE(task_kill(coordinator).is_ok());
+}
+
 // Observe real command output without making the kernel parse the archive or ELF.
 // Other boot clients can log between any two shell lines.
 KTEST_CASE(userspace_shell_batch) {

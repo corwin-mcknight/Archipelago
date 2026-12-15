@@ -25,7 +25,7 @@ The VMO supplies content; the loader's separate TaskFactory capability supplies 
 
 Spawning is also where [[Standard Streams|stdio]] is wired: the coordinator mints the socket pairs behind a new task's input, output, and error streams, mails the task its ends, and routes the read ends of output and error to the console server.
 
-Limine supplies two userspace boot inputs: `init.bin` and `initrd.tar`. The kernel loads init, wraps the opaque initrd bytes in a read-only wired VMO, and sends one INITRD message after init's bootstrap handles. Its payload carries the exact byte size; its single handle supplies the content. The kernel does not read archive entries or executable names.
+Limine supplies two userspace boot inputs: `init.bin` and `initrd.tar`. The kernel loads init, wraps the opaque initrd bytes in a read-only wired VMO, and sends one INITRD message after init's bootstrap handles. Its payload carries the exact byte size. The first handle supplies the content. An interactive launch adds three [[Standard Streams|terminal sockets]]. The kernel does not read archive entries or executable names.
 
 Init validates the complete uncompressed ustar archive, then discovers bootstrap executables at `bootstrap/<service>.elf`. Service names contain at most 31 lowercase letters, digits, or underscores and start with a letter. `init` is reserved. Every regular file in this namespace must follow the convention; the required `bootstrap/elf_loader.elf` starts first, followed by the other bootstrap entries in path order. The current limit is eight bootstrap children in addition to the loader. The bootstrap scan skips ordinary files outside this namespace, including programs under `bin/`. See [[Initrd]] for the archive profile.
 
@@ -35,7 +35,9 @@ Archive structure, bootstrap identities, and every bootstrap ELF are validated b
 
 Once both providers report readiness and the namespace daemon registers, init opens `bin/shell.elf` relative to its retained `/boot` capability. It requests byte-read access with no descendant rights, obtains a read-only SNAPSHOT and closes the file channel. Init passes the exact length and the provider’s VMO to the ELF loader. The coordinator has nine ordinary child slots, leaving room for the shell even after eight bootstrap children. A missing or invalid shell produces a diagnostic and leaves the coordinator serving other applications.
 
-The shell connects to the public `files` service. It reads commands from `/boot/etc/shell.rc`, uses the debug output syscall and exits at end of file. This batch interface supports `ls` and `cat` with absolute paths. Interactive input, arguments and waiting for launched programs are outside the current interface.
+Init sends the shell a **STDIO** message before serving requests. With terminal sockets attached, init skips the selftest and writer fixtures so the user starts with an empty RAM filesystem. The shell connects to the public `files` service and accepts `help`, `ls`, `cat`, `write`, `append` and `exit`. Closing the terminal ends the shell and leaves init running. Launching arbitrary programs from the prompt is still unsupported.
+
+With no attached terminal, init sends an empty STDIO message. The shell reads commands from `/boot/etc/shell.rc`, uses the debug output syscall and exits at end of file.
 
 ### Launching a file snapshot
 

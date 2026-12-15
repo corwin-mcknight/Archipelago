@@ -26,6 +26,7 @@ void kernel::system_log::flush() {
     // interrupt-context) flushes never block. The drain emits READY slots in sequence order and
     // stops at the first in-progress slot.
     m_ring.drain([this](const log_message& message) {
+        if (message.level() < log_level::warn && m_console_quiet.load(ktl::memory_order::relaxed)) { return; }
         auto line               = kernel::g_console.lock_line();
         const int clamped_level = ktl::clamp((int)message.level(), 0, (int)ktl::size(log_level_data) - 1);
         char status             = log_level_data[clamped_level].status;

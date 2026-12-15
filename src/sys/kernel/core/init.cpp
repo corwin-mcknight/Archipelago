@@ -35,7 +35,7 @@ ktl::result<void> install_boot_region(mm::vm_aspace& space, uintptr_t address, c
 }
 }  // namespace
 
-ktl::result<ktl::ref<Task>> launch_coordinator() {
+ktl::result<ktl::ref<Task>> launch_coordinator(ConsoleStreams* console) {
     // Consume the boot operation even when malformed input or resource exhaustion prevents
     // launch. Init is not restartable through the kernel's boot path.
     if (init_attempted.exchange(true)) { return ktl::err(ktl::errc::invalid_operation); }
@@ -86,7 +86,7 @@ ktl::result<ktl::ref<Task>> launch_coordinator() {
                                             nullptr, factory);
     if (created.is_err()) { return ktl::err(created.unwrap_err()); }
     auto task    = created.unwrap();
-    auto endowed = endow_initrd(task);
+    auto endowed = endow_initrd(task, console);
     if (endowed.is_err()) {
         g_log.warn("boot: initrd endowment failed");
         (void)task_kill(task);

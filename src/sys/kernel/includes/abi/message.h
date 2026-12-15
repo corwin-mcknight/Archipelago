@@ -42,7 +42,8 @@ static_assert(offsetof(abi_message_header, txid) == 8, "txid is the envelope's s
 //
 // INITRD (kernel -> init, unsolicited): the opaque boot archive. One read-only VMO handle
 // rides the message; abi_image_payload gives its exact byte size, with no trailing name. The
-// archive format and bootstrap paths belong entirely to userspace.
+// archive format and bootstrap paths belong entirely to userspace. An attended
+// launch also carries the three terminal sockets after the archive, in STDIO order.
 //
 // REGISTER (task -> coordinator): claim a service name; the payload is the name. No handle -- a
 // name is a claim, not an endpoint. The reply carries no payload. A registration lives exactly as
@@ -59,12 +60,17 @@ static_assert(offsetof(abi_message_header, txid) == 8, "txid is the envelope's s
 // LAUNCH (task -> coordinator): one read-only VMO, abi_image_payload at offset zero in
 // the payload, no name. A nonzero txid identifies the header-only reply. Success means
 // the child was started and bound to init. No task or construction handle is returned.
+//
+// STDIO (coordinator -> stream-aware child): unsolicited header, no payload.
+// Handle order is stdin (READ|WAIT), stdout and stderr (WRITE|WAIT). Two
+// handles omit stdin. Zero handles explicitly selects detached diagnostics.
 #define ABI_COORD_OP_IMAGE 1u
 #define ABI_COORD_OP_REGISTER 2u
 #define ABI_COORD_OP_CONNECT 3u
 #define ABI_COORD_OP_CONNECTION 4u
 #define ABI_COORD_OP_INITRD 5u
 #define ABI_COORD_OP_LAUNCH 6u
+#define ABI_COORD_OP_STDIO 7u
 
 // The bound on coordinator names, shared so every program sizes its buffers from one place.
 #define ABI_COORD_NAME_MAX 31u
@@ -86,6 +92,7 @@ constexpr uint32_t COORD_OP_CONNECT    = ABI_COORD_OP_CONNECT;
 constexpr uint32_t COORD_OP_CONNECTION = ABI_COORD_OP_CONNECTION;
 constexpr uint32_t COORD_OP_INITRD     = ABI_COORD_OP_INITRD;
 constexpr uint32_t COORD_OP_LAUNCH     = ABI_COORD_OP_LAUNCH;
+constexpr uint32_t COORD_OP_STDIO      = ABI_COORD_OP_STDIO;
 
 }  // namespace abi::message
 #endif

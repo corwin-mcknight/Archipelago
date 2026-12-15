@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+namespace kernel::sched { struct ConsoleStreams; }
+
 // Arch-neutral boot sequence (core/boot.cpp). Each arch's _start does its own
 // bring-up (heap, ctors, UART, CPUs, traps) and calls these in order; every
 // function panics on an unusable boot_info.
@@ -119,6 +121,6 @@ void init_memory();
 // Continue the boot sequence past a shell hold: launch the coordinator, which spawns everything
 // else. Idempotent -- every boot mode and the shell's `boot continue` funnel through here, and
 // only the first call launches. Returns false when boot had already continued.
-bool continue_boot();
+bool continue_boot(sched::ConsoleStreams* console = nullptr);
 
 }  // namespace kernel::boot

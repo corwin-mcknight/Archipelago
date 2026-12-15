@@ -1,5 +1,6 @@
 #pragma once
 
+#include <kernel/obj/socket.h>
 #include <kernel/sched/task.h>
 #include <stddef.h>
 
@@ -26,14 +27,24 @@ ktl::result<kernel::obj::HandleId> start_user_thread(ktl::ref<Task> task, uintpt
 
 // Reaper-only teardown after the task's final thread has been removed.
 void teardown_user_task(ktl::ref<Task> task);
+
+// The kernel writes stdin and reads stdout and stderr through these ends.
+struct ConsoleStreams {
+    ktl::ref<obj::Socket> input;
+    ktl::ref<obj::Socket> output;
+    ktl::ref<obj::Socket> error;
+};
+
 // Boot-only, one-shot launch of the fixed-layout non-ELF "init" module, endowed with the opaque
 // "initrd" module. The shell's `boot continue` and integration tests drive the same function.
 // Missing boot inputs fail launch; failed endowment kills the newly started coordinator.
-ktl::result<ktl::ref<Task>> launch_coordinator();
+ktl::result<ktl::ref<Task>> launch_coordinator(ConsoleStreams* console = nullptr);
 
 // Mail one INITRD message (<abi/message.h>) with a read-only wired VMO and exact byte size.
 // Only the module tagged "initrd" is delivered; the kernel never interprets the archive.
-ktl::result<void> endow_initrd(const ktl::ref<Task>& task);
+// With a console, append narrowed stdin, stdout and stderr sockets and return
+// their opposite ends to the caller only once the whole message is queued.
+ktl::result<void> endow_initrd(const ktl::ref<Task>& task, ConsoleStreams* console = nullptr);
 // Kill every thread of `task`: mark each, wake the blocked ones, and let each exit at its next
 // kernel boundary. Asynchronous -- returns once every thread is marked and unblocked, not once the
 // task is torn down; wait for SIGNAL_TERMINATED for that. A no-op on an already-terminated task;

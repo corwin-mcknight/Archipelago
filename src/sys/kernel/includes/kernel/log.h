@@ -102,6 +102,9 @@ class system_log {
     // by its health gate.
     void flush();
 
+    // Preserve history and drain the ring while a foreground console owns the terminal.
+    bool set_console_quiet(bool quiet) { return m_console_quiet.exchange(quiet); }
+
     uint64_t dropped() const { return m_ring.dropped(); }
 
     // ANSI color in flushed output. Defaults to the build-time CONFIG_KERNEL_LOG_COLORS
@@ -113,6 +116,7 @@ class system_log {
     static constexpr uint64_t k_sequence_mask = (static_cast<uint64_t>(1) << log_message::sequence_bits) - 1;
 
     log_ring<log_message, max_messages> m_ring;
+    ktl::atomic<bool> m_console_quiet{false};
     bool m_autoflush = true;
     bool m_colors    = CONFIG_KERNEL_LOG_COLORS;
 };

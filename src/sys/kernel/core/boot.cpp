@@ -173,7 +173,7 @@ void init_memory() {
     g_log.info("Slab heap active; early heap serves boot-lifetime allocations only");
 }
 
-bool continue_boot() {
+bool continue_boot(sched::ConsoleStreams* console) {
     // Interrupts-off makes the test-and-set atomic on the single scheduling core, so a `boot
     // continue` racing late_boot cannot launch two coordinators.
     static bool s_continued = false;
@@ -183,7 +183,7 @@ bool continue_boot() {
     kernel::arch::restore_interrupts(flags);
     if (!first) { return false; }
 
-    auto launched = kernel::sched::launch_coordinator();
+    auto launched = kernel::sched::launch_coordinator(console);
     if (launched.is_err()) {
         g_log.error("boot: coordinator launch failed");
     } else {
@@ -236,6 +236,7 @@ static void shell_thread_main(void*) { kernel::shell::shell_main(); }
 #if CONFIG_KERNEL_SHELL
     if (mode != boot_mode::BOOT) {
         g_log.info("boot: starting kernel shell thread");
+        if (mode == boot_mode::SHELL) { g_log.info("Type shell at the kernel prompt to enter userspace."); }
         kernel::sched::spawn("kshell", shell_thread_main, nullptr).expect("boot: shell spawn failed");
         entering_shell = true;
     }
