@@ -1,0 +1,3 @@
+ls /boot/bin
+cat /boot/missing
+cat /boot/data/file_service.txt

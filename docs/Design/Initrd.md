@@ -21,6 +21,8 @@ Plume writes entries in canonical path order with timestamps and numeric owner I
 
 The system archive contains the ELF loader, namespace daemon, RAM and initrd providers, echo server, selftest, and its writer client in `bootstrap/`. Selftest is an automatically started test program that exercises service discovery, echo, mount routing, and writable fnodes. Entries elsewhere in the archive can be read through `/boot`. The selftest package installs `bin/probe.elf` outside the automatic startup namespace so its callback demonstrates an explicit launch through the file service and init.
 
+The `sys/shell` package installs `bin/shell.elf` and `etc/shell.rc` outside the bootstrap directory. Init loads the shell through the file provider after namespace registration. See [[Service Coordination#Starting the userspace shell]].
+
 Init maps the original archive read-only and copies each selected executable into its own anonymous VMO. The loader receives a read-only handle with the executable starting at offset zero, preserving the existing ELF loading protocol. Init then unmaps the archive and moves the original read-only VMO and exact length to `initrd_fs`. This provider retains a read-only mapping for its lifetime and serves the archive root to the [[File Service|namespace daemon]].
 
 ## Package inputs

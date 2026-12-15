@@ -268,6 +268,31 @@ KTEST_CASE(coordinator_boot) {
     KTEST_EXPECT_ALL(echo->exit_code() >> 32 == sys::TASK_EXIT_EXITED, (echo->exit_code() & 0xFFFFFFFF) == 0);
 }
 
+// Observe real command output without making the kernel parse the archive or ELF.
+// Other boot clients can log between any two shell lines.
+KTEST_CASE(userspace_shell_batch) {
+    auto cursor   = g_log.for_each(0, [](const kernel::log_message*) {});
+    auto launched = launch_coordinator();
+    KTEST_REQUIRE_TRUE(launched.is_ok());
+    auto coordinator                      = launched.unwrap();
+    constexpr ktl::string_view expected[] = {"shell: reading /boot/etc/shell.rc", "shell.elf", "shell: not found",
+                                             "Archipelago file service", "shell: batch complete"};
+    constexpr size_t count                = sizeof(expected) / sizeof(expected[0]);
+    size_t seen                           = 0;
+    for (int i = 0; i < 500 && seen < count; ++i) {
+        sleep_ticks(1);
+        cursor = g_log.for_each(cursor, [&](const kernel::log_message* message) {
+            // The shared debug line can retain another client's prefix during a flush (#17).
+            const ktl::string_view line(message->text.c_str());
+            if (seen == count || !line.starts_with("user: ")) { return; }
+            const auto suffix = expected[seen];
+            if (line.size() >= suffix.size() && line.substr(line.size() - suffix.size()) == suffix) { ++seen; }
+        });
+    }
+    KTEST_EXPECT_EQUAL(seen, count);
+    KTEST_EXPECT_TRUE(task_kill(coordinator).is_ok());
+}
+
 // Corrupt opaque boot bytes without teaching the kernel their format. Init must reject the
 // archive before starting even a short-lived bootstrap task, then release its archive mapping.
 KTEST_CASE(coordinator_rejects_corrupt_initrd) {
