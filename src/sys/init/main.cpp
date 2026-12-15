@@ -4,6 +4,7 @@
 #include <elf/protocol.h>
 #include <fileservice/protocol.h>
 #include <initrd/initrd.h>
+#include <snapshot.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys.h>
@@ -252,23 +253,7 @@ bool spawn_image(uint64_t vmo, uint64_t image_size, const char* name, size_t nam
 // so give each one private, zero-padded backing and drop write authority before delivery.
 uint64_t copy_image(const uint8_t* bytes, size_t size) {
     if (size == 0 || size > elf::MAX_IMAGE_BYTES) { return static_cast<uint64_t>(ABI_ERR_INVALID_OPERATION); }
-    const uint64_t rounded = (size + ABI_VM_PAGE_SIZE - 1) & ~(ABI_VM_PAGE_SIZE - 1);
-    uint64_t vmo           = sys_vmo_create(rounded);
-    if (sys_is_error(vmo)) { return vmo; }
-    uint64_t mapping = sys_vmo_map(vmo, 0, 0, rounded, ABI_VM_PROT_READ | ABI_VM_PROT_WRITE);
-    if (sys_is_error(mapping)) {
-        (void)sys_handle_close(vmo);
-        return mapping;
-    }
-    auto* destination = reinterpret_cast<uint8_t*>(mapping);
-    for (size_t i = 0; i < size; ++i) { destination[i] = bytes[i]; }
-    uint64_t result = sys_vmo_unmap(mapping);
-    if (!sys_is_error(result)) { result = sys_handle_restrict(vmo, ABI_RIGHT_READ); }
-    if (sys_is_error(result)) {
-        (void)sys_handle_close(vmo);
-        return result;
-    }
-    return vmo;
+    return sys_snapshot(bytes, size);
 }
 
 bool start_loader(uint64_t vmo, size_t size) {
@@ -530,13 +515,44 @@ bool receive_initrd() {
     return true;
 }
 
+// A read-only handle does not rule out a writable alias in the sender. Take a private
+// copy before the loader validates the ELF and uses its segment offsets.
+bool launch_image(uint64_t image, uint64_t size) {
+    if (size == 0 || size > elf::MAX_IMAGE_BYTES || (sys_obj_info(image) >> 32) != ABI_RIGHT_READ) { return false; }
+    const uint64_t rounded = (size + ABI_VM_PAGE_SIZE - 1) & ~(ABI_VM_PAGE_SIZE - 1);
+    const uint64_t mapping = sys_vmo_map(image, 0, 0, rounded, ABI_VM_PROT_READ);
+    if (sys_is_error(mapping)) { return false; }
+    const uint64_t copy = copy_image(reinterpret_cast<const uint8_t*>(mapping), size);
+    if (sys_is_error(sys_vmo_unmap(mapping))) {
+        if (!sys_is_error(copy)) { (void)sys_handle_close(copy); }
+        return false;
+    }
+    // The caller cannot choose a bootstrap identity. The hyphen is outside its name grammar.
+    constexpr char label[] = "user-program";
+    return !sys_is_error(copy) && spawn_image(copy, size, label, sizeof(label) - 1);
+}
+
 void handle_child_message(size_t slot, uint64_t recv_result) {
-    // No coordinator request carries a handle; whatever rode in must not squat in our table.
+    const size_t size = recv_result & 0xFFFFFFFF;
+    abi_message_header header{};
+    if (size >= sizeof(header)) { sys_copy_in(&header, MSG_AT, sizeof(header)); }
+    if (header.opcode == ABI_COORD_OP_LAUNCH) {
+        bool started = false;
+        if (header.status == 0 && header.txid != 0 && size == sizeof(header) + sizeof(abi_image_payload) &&
+            (recv_result >> 32) == 1) {
+            abi_image_payload payload;
+            uint64_t image;
+            sys_copy_in(&payload, MSG_AT + sizeof(header), sizeof(payload));
+            sys_copy_in(&image, ARRIVE_AT, sizeof(image));
+            started = launch_image(image, payload.size_bytes);
+        }
+        sys_close_arrived(recv_result, ARRIVE_AT);
+        const uint32_t status = started ? 0 : static_cast<uint32_t>(ABI_ERR_INVALID_OPERATION);
+        (void)send_message(g_children[slot].mailbox, header.opcode, status, header.txid, nullptr, 0, nullptr);
+        return;
+    }
     sys_close_arrived(recv_result, ARRIVE_AT);
-    size_t size = recv_result & 0xFFFFFFFF;
-    if (size < sizeof(abi_message_header)) { return; }
-    abi_message_header header;
-    sys_copy_in(&header, MSG_AT, sizeof(header));
+    if (size < sizeof(header)) { return; }
     size_t name_len = size - sizeof(header);
     if (name_len > NAME_CAP) {
         // Over the ABI bound: refuse with a reply rather than dropping silently, so a requester

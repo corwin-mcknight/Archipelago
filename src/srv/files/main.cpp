@@ -96,8 +96,11 @@ bool resume(size_t slot, uint64_t channel, Reply& reply) {
     abi_message_header result{};
     reply.size = static_cast<uint32_t>(got);
     if (reply.size >= DATA_AT) { sys_copy_in(&result, RECEIVE_AT, DATA_AT); }
-    const bool opened = client.opcode == OPEN || client.opcode == OPEN_RIGHTS || client.opcode == CREATE;
-    if (result.opcode != opcode || result.txid != client.txid || (got >> 32) != (opened && !result.status ? 1u : 0u) ||
+    const bool opened   = client.opcode == OPEN || client.opcode == OPEN_RIGHTS || client.opcode == CREATE;
+    const bool snapshot = client.opcode == SNAPSHOT && !result.status;
+    const bool attached = (opened && !result.status) || snapshot;
+    if (result.opcode != opcode || result.txid != client.txid || (got >> 32) != (attached ? 1u : 0u) ||
+        (snapshot && reply.size != DATA_AT + sizeof(uint64_t)) ||
         ((result.status || opened) && reply.size != DATA_AT)) {
         sys_close_arrived(got, HANDLES_AT);
         return false;
@@ -199,6 +202,7 @@ bool prepare_reply(size_t slot, Reply& reply, size_t size) {
         case OPEN_RIGHTS:
         case CREATE: return open_node(slot, header, size, reply);
         case READ_DIR: return payload == sizeof(uint64_t) && list_root(slot, header, reply);
+        case SNAPSHOT:
         case STAT:
             if (payload != 0) { return false; }
             break;

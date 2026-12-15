@@ -33,6 +33,41 @@ bool wait_for_writer() {
            bytes_equal(HEADER, WRITER_DONE, sizeof(WRITER_DONE) - 1);
 }
 
+bool snapshot(uint64_t file, Endpoint& image, uint64_t& size) {
+    if (!send(file, SNAPSHOT, 2) || receive(file, SNAPSHOT, 2, 0, &image) != HEADER + sizeof(size)) { return false; }
+    size = field<uint64_t>(HEADER);
+    return (sys_obj_info(image.handle) >> 32) == ABI_RIGHT_READ;
+}
+
+bool launch(uint64_t file, uint32_t expected) {
+    Endpoint image;
+    abi_image_payload payload{};
+    if (!snapshot(file, image, payload.size_bytes)) { return false; }
+    constexpr abi_message_header header{ABI_COORD_OP_LAUNCH, 0, 12};
+    sys_copy_out(0, &header, HEADER);
+    sys_copy_out(HEADER, &payload, sizeof(payload));
+    sys_copy_out(HANDLES_AT, &image.handle, sizeof(image.handle));
+    if (sys_is_error(sys_channel_send(ABI_BOOTSTRAP_HANDLE, 0, HEADER + sizeof(payload), HANDLES_AT, 1))) {
+        return false;
+    }
+    image.handle = UINT64_MAX;
+    return receive(ABI_BOOTSTRAP_HANDLE, header.opcode, header.txid, expected, nullptr, STARTUP_TIMEOUT_NS) == HEADER;
+}
+
+bool launch_probe(uint64_t root, uint64_t text) {
+    Endpoint probe, peer, empty;
+    uint64_t size;
+    if (!snapshot(root, empty, size) || size != 0) { return false; }
+    constexpr auto parent = ABI_BOOTSTRAP_HANDLE;
+    // A rejected text file must leave init and the loader usable for the next request.
+    return launch(text, static_cast<uint32_t>(ABI_ERR_INVALID_OPERATION)) && open(root, "boot/bin/probe.elf", &probe) &&
+           send(parent, ABI_COORD_OP_REGISTER, 11, sys_stage(HEADER, PROBE_READY)) &&
+           receive(parent, ABI_COORD_OP_REGISTER, 11, 0) == HEADER && launch(probe.handle, 0) &&
+           receive(parent, ABI_COORD_OP_CONNECTION, 0, 0, &peer, STARTUP_TIMEOUT_NS) ==
+               HEADER + sizeof(PROBE_READY) - 1 &&
+           bytes_equal(HEADER, PROBE_READY, sizeof(PROBE_READY) - 1);
+}
+
 bool writable_hello(uint64_t root) {
     Endpoint hello, upper, editor;
     if (!wait_for_writer() || !request_node(root, CREATE, "hello", APPEND_BYTES, 0, nullptr, ALREADY_EXISTS) ||
@@ -45,9 +80,25 @@ bool writable_hello(uint64_t root) {
         sys_write(HEADER, sizeof(HELLO) - 1) != sizeof(HELLO) - 1) {
         return false;
     }
-    return write(hello.handle, 0, "h", ACCESS_DENIED) &&
-           request_node(root, OPEN_RIGHTS, "hello", READ_WRITE, 0, &editor) && write(editor.handle, 0, "h") &&
-           read(hello.handle, 0, sizeof(HELLO), "hello, world!\n", sizeof(HELLO) - 1);
+    Endpoint image;
+    uint64_t size;
+    if (!snapshot(hello.handle, image, size) || size != sizeof(HELLO) - 1 ||
+        !sys_is_error(sys_vmo_map(image.handle, 0, 0, ABI_VM_PAGE_SIZE, ABI_VM_PROT_READ | ABI_VM_PROT_WRITE))) {
+        return false;
+    }
+    if (!(write(hello.handle, 0, "h", ACCESS_DENIED) &&
+          request_node(root, OPEN_RIGHTS, "hello", READ_WRITE, 0, &editor) && write(editor.handle, 0, "h") &&
+          read(hello.handle, 0, sizeof(HELLO), "hello, world!\n", sizeof(HELLO) - 1))) {
+        return false;
+    }
+    hello.close();
+    editor.close();
+    const auto mapping = sys_vmo_map(image.handle, 0, 0, ABI_VM_PAGE_SIZE, ABI_VM_PROT_READ);
+    if (sys_is_error(mapping)) { return false; }
+    const auto* bytes = reinterpret_cast<const char*>(mapping);
+    bool intact       = true;
+    for (size_t i = 0; i < size; ++i) { intact = intact && bytes[i] == HELLO[i]; }
+    return !sys_is_error(sys_vmo_unmap(mapping)) && intact;
 }
 
 bool boot_routes(uint64_t root) {
@@ -251,6 +302,11 @@ bool file_service_selftest() {
         sys_print("selftest: nested node or permissions failed\n");
         return false;
     }
+    if (!launch_probe(root.handle, file.handle)) {
+        sys_print("selftest: launch from file snapshot failed\n");
+        return false;
+    }
+    sys_print("selftest: launched /boot/bin/probe.elf through init\n");
     boot.close();
     root.close();
     if (!backpressure(data.handle, file.handle)) {

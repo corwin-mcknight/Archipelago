@@ -55,11 +55,16 @@ static_assert(offsetof(abi_message_header, txid) == 8, "txid is the envelope's s
 //
 // CONNECTION (coordinator -> registrant, unsolicited): a client connected to your name. The
 // payload is the name; one handle rides the message, the server's end of the minted pair.
+//
+// LAUNCH (task -> coordinator): one read-only VMO, abi_image_payload at offset zero in
+// the payload, no name. A nonzero txid identifies the header-only reply. Success means
+// the child was started and bound to init. No task or construction handle is returned.
 #define ABI_COORD_OP_IMAGE 1u
 #define ABI_COORD_OP_REGISTER 2u
 #define ABI_COORD_OP_CONNECT 3u
 #define ABI_COORD_OP_CONNECTION 4u
 #define ABI_COORD_OP_INITRD 5u
+#define ABI_COORD_OP_LAUNCH 6u
 
 // The bound on coordinator names, shared so every program sizes its buffers from one place.
 #define ABI_COORD_NAME_MAX 31u
@@ -80,6 +85,7 @@ constexpr uint32_t COORD_OP_REGISTER   = ABI_COORD_OP_REGISTER;
 constexpr uint32_t COORD_OP_CONNECT    = ABI_COORD_OP_CONNECT;
 constexpr uint32_t COORD_OP_CONNECTION = ABI_COORD_OP_CONNECTION;
 constexpr uint32_t COORD_OP_INITRD     = ABI_COORD_OP_INITRD;
+constexpr uint32_t COORD_OP_LAUNCH     = ABI_COORD_OP_LAUNCH;
 
 }  // namespace abi::message
 #endif

@@ -1,6 +1,7 @@
 #include <abi/message.h>
 #include <abi/syscall.h>
 #include <fileservice/protocol.h>
+#include <snapshot.h>
 #include <sys.h>
 
 #include "../access.h"
@@ -191,6 +192,23 @@ bool prepare(const OpenFnode& endpoint, Reply& reply, size_t size) {
             put(reply, node.entry.directory ? DIRECTORY : FILE);
             put(reply, uint32_t{0});
             break;
+        case SNAPSHOT: {
+            if (payload != 0) { return false; }
+            if (!endpoint.access.allows(READ_BYTES)) {
+                header.status = ACCESS_DENIED;
+            } else if (!store.writable() && node.entry.directory) {
+                header.status = WRONG_KIND;
+            } else {
+                const auto image = sys_snapshot(node.entry.data, node.entry.size);
+                if (sys_is_error(image)) {
+                    header.status = RESOURCE_EXHAUSTED;
+                } else {
+                    reply.handle = image;
+                    put(reply, static_cast<uint64_t>(node.entry.size));
+                }
+            }
+            break;
+        }
         case READ:
             if (payload != sizeof(uint64_t) + sizeof(uint32_t)) { return false; }
             header.status = read_file(endpoint, reply);
