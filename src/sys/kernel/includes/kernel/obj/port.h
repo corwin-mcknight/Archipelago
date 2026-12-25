@@ -19,6 +19,7 @@ class Port;
 // The object reference is strong: a bound object stays alive until unbound, which is what lets
 // the binding live on the object's list with no destructor hook in Object.
 struct port_binding {
+    uint64_t sequence        = 0;  // insertion order under the port lock
     uint64_t key             = 0;
     uint32_t mask            = 0;
     bool pending             = false;  // queued on the port's ready list

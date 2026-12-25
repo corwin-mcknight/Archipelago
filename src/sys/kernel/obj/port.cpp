@@ -13,6 +13,7 @@ namespace {
 // yet. Both are ceilings: split the lock if contention shows, switch to the IRQ guard when
 // interrupt objects start signaling from handlers.
 [[clang::no_destroy]] kernel::synchronization::spinlock g_port_lock;
+uint64_t g_binding_sequence = 0;
 
 [[clang::no_destroy]] kernel::mm::object_arena g_binding_arena("port-binding", sizeof(port_binding),
                                                                alignof(port_binding));
@@ -61,6 +62,7 @@ ktl::result<void> Port::bind(ktl::ref<Object> object, uint64_t key, uint32_t mas
     {
         kernel::synchronization::critical_lock_guard guard(g_port_lock);
         Object* watched   = binding->object.get();
+        binding->sequence = ++g_binding_sequence;
         binding->obj_next = watched->m_bindings;
         if (watched->m_bindings != nullptr) { watched->m_bindings->obj_prev = binding; }
         watched->m_bindings = binding;
@@ -179,12 +181,15 @@ size_t Port::binding_count() {
 void port_notify(Object* object, uint32_t previous, uint32_t current) {
     // The restart dance keeps the port lock out of signal_set's way: asserting READABLE on the
     // port re-enters this function for the port's own bindings, so it must happen unlocked. Each
-    // restart finds strictly more bindings already pending, so the scan converges.
+    // wake may let a consumer drain a packet before we resume. Bindings are newest first,
+    // so resume strictly below the last delivery without retaining a pointer across unlock.
+    uint64_t cursor = 0;
     for (;;) {
         Port* to_signal = nullptr;
         {
             kernel::synchronization::critical_lock_guard guard(g_port_lock);
             for (port_binding* binding = object->m_bindings; binding != nullptr; binding = binding->obj_next) {
+                if (cursor != 0 && binding->sequence >= cursor) { continue; }
                 uint32_t hits = current & binding->mask;
                 if (hits == 0) { continue; }
                 if (binding->pending) {
@@ -195,6 +200,7 @@ void port_notify(Object* object, uint32_t previous, uint32_t current) {
                 binding->pending         = true;
                 binding->pending_signals = hits;
                 binding->port->enqueue_ready(binding);
+                cursor    = binding->sequence;
                 to_signal = binding->port;
                 break;
             }

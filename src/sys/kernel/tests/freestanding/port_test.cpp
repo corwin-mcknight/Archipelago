@@ -22,12 +22,15 @@ KTEST_CASE(port_wait_wakes_through_binding) {
         kernel::sched::sleep_ticks(2);
         event->signal_set(0b1);
     };
-    KTEST_REQUIRE_TRUE(kernel::testing::spawn_fn("port-signaler", signal_soon).is_ok());
+    KTEST_UNWRAP(signaler, kernel::testing::spawn_fn("port-signaler", signal_soon));
 
     uint32_t got = port->wait_signals_deadline(Port::SIGNAL_READABLE, kernel::time::now() + 500);
-    KTEST_REQUIRE_TRUE((got & Port::SIGNAL_READABLE) != 0);
     Port::Packet packet;
-    KTEST_REQUIRE_TRUE(port->dequeue(packet));
+    bool received = port->dequeue(packet);
+    // Drain while the producer may still be running, then join before the stack capture expires.
+    (void)signaler->wait_signals(kernel::sched::Thread::SIGNAL_TERMINATED);
+    KTEST_REQUIRE_TRUE((got & Port::SIGNAL_READABLE) != 0);
+    KTEST_REQUIRE_TRUE(received);
     KTEST_EXPECT_ALL(packet.key == 9, packet.signals == 0b1);
 
     // And the timed side of the same wait: nothing further is coming, so a three-tick deadline

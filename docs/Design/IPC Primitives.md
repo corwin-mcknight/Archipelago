@@ -97,7 +97,7 @@ Ports are the server-side multiplexing point.
 A server that owns many objects binds their signals to a single port and runs an event loop reading packets.
 This replaces the `select()`/`poll()` pattern -- rather than a syscall that takes a list of handles, the kernel delivers events through the object model.
 Packets are delivered in arrival order.
-The binding itself is the packet's storage, allocated once at bind time, so signal delivery never allocates and a port cannot be flooded into memory exhaustion by a noisy source -- repeats coalesce instead of queueing.
+The binding itself is the packet's storage, allocated once at bind time, so signal delivery never allocates and a port cannot be flooded into memory exhaustion by a noisy source -- repeats coalesce instead of queueing. A single transition visits each binding at most once, even if a woken consumer drains its packet before the producer finishes notifying other bindings.
 
 ## Signal/Wait
 Every [[Object Model|kernel object]] carries a set of signal bits -- a bitmask where multiple signals can be active simultaneously.

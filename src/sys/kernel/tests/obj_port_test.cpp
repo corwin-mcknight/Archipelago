@@ -6,6 +6,8 @@
 using namespace kernel::testing;
 using namespace kernel::obj;
 
+namespace kernel::obj { extern void (*wake_hook)(Object*); }
+
 KTEST_MODULE_WITH_INIT("obj/port", obj_port_init);
 
 static void obj_port_init() {
@@ -112,4 +114,28 @@ KTEST_CASE(obj_port_two_sources_fifo) {
     KTEST_REQUIRE_TRUE(port->dequeue(packet));
     KTEST_EXPECT_TRUE(packet.key == 100);
     KTEST_EXPECT_FALSE(port->dequeue(packet));
+}
+
+// A consumer on another CPU can drain a packet while the producer is still waking it.
+// Force that ordering at the hosted scheduler boundary, before the binding scan resumes.
+KTEST_CASE(obj_port_drain_during_wake) {
+    auto port  = ktl::make_ref<Port>();
+    auto event = ktl::make_ref<Event>();
+    KTEST_REQUIRE_TRUE(port && event);
+    KTEST_REQUIRE_TRUE(port->bind(event, 1, 1).is_ok());
+    KTEST_REQUIRE_TRUE(port->bind(event, 2, 1).is_ok());
+
+    static Port::Packet first;
+    wake_hook = [](Object* object) {
+        if (object->type_id() != Port::TYPE_ID) { return; }
+        wake_hook = nullptr;
+        KTEST_REQUIRE_TRUE(static_cast<Port*>(object)->dequeue(first));
+    };
+    event->signal_set(1);
+    wake_hook = nullptr;
+
+    Port::Packet second;
+    KTEST_REQUIRE_TRUE(port->dequeue(second));
+    KTEST_EXPECT_ALL(first.key != second.key, first.signals == 1, second.signals == 1);
+    KTEST_EXPECT_FALSE(port->dequeue(second));
 }

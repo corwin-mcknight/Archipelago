@@ -174,7 +174,10 @@ void restore_interrupts(uint64_t) {}
 // exercise signal bits only; blocking waits are QEMU-tier.
 namespace kernel::obj {
 class Object;
-void object_signal_wake(Object*) {}
+void (*wake_hook)(Object*) = nullptr;
+void object_signal_wake(Object* object) {
+    if (wake_hook) { wake_hook(object); }
+}
 }  // namespace kernel::obj
 
 // Channel message pages come from the PMM in kernel builds; the host has malloc. Sized at the
