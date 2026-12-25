@@ -81,11 +81,11 @@ KTEST_CASE(paging_prot_and_cache_roundtrip) {
         vm_prot::READ | vm_prot::WRITE | vm_prot::EXECUTE | vm_prot::USER,
     };
 
+    // Reuse the same mapping so the RW to RX transition also checks for stale NX bits.
+    vm_aspace space;
+    KTEST_REQUIRE_TRUE(space.init());
+    KTEST_REQUIRE_VALUE(frame, kernel::mm::g_page_frame_allocator.alloc());
     for (vm_prot_t prot : combos) {
-        vm_aspace space;
-        KTEST_REQUIRE_TRUE(space.init());
-        KTEST_REQUIRE_VALUE(frame, kernel::mm::g_page_frame_allocator.alloc());
-
         KTEST_REQUIRE_TRUE(space.map_page(low_vaddr, frame, prot));
         KTEST_EXPECT_VALUE(space.walk(low_vaddr), frame);
 
@@ -97,16 +97,10 @@ KTEST_CASE(paging_prot_and_cache_roundtrip) {
 
         KTEST_EXPECT_VALUE(space.unmap_page(low_vaddr), frame);
         KTEST_EXPECT_FALSE(space.walk(low_vaddr).has_value());
-
-        kernel::mm::g_page_frame_allocator.free(frame);
     }
 
-    // DEVICE cache mode round-trips too.
+    // The same address can also switch from cached to device memory.
     {
-        vm_aspace space;
-        KTEST_REQUIRE_TRUE(space.init());
-        KTEST_REQUIRE_VALUE(frame, kernel::mm::g_page_frame_allocator.alloc());
-
         KTEST_REQUIRE_TRUE(space.map_page(low_vaddr, frame, vm_prot::READ | vm_prot::WRITE, vm_cache_mode::DEVICE));
         auto ext = space.walk_ext(low_vaddr);
         KTEST_REQUIRE_TRUE(ext.has_value());
@@ -115,28 +109,6 @@ KTEST_CASE(paging_prot_and_cache_roundtrip) {
         KTEST_REQUIRE_TRUE(space.unmap_page(low_vaddr).has_value());
         kernel::mm::g_page_frame_allocator.free(frame);
     }
-}
-
-// Execute permission must round-trip through PTE encoding and decoding when
-// replacing a read-write mapping with a read-execute mapping.
-KTEST_CASE(paging_nx_is_honored) {
-    vm_aspace space;
-    KTEST_REQUIRE_TRUE(space.init());
-    KTEST_REQUIRE_VALUE(frame, kernel::mm::g_page_frame_allocator.alloc());
-
-    KTEST_REQUIRE_TRUE(space.map_page(low_vaddr, frame, vm_prot::READ | vm_prot::WRITE));
-    auto no_exec = space.walk_ext(low_vaddr);
-    KTEST_REQUIRE_TRUE(no_exec.has_value());
-    KTEST_EXPECT_TRUE((no_exec.value().prot & vm_prot::EXECUTE) == 0);
-    KTEST_REQUIRE_TRUE(space.unmap_page(low_vaddr).has_value());
-
-    KTEST_REQUIRE_TRUE(space.map_page(low_vaddr, frame, vm_prot::READ | vm_prot::EXECUTE));
-    auto exec = space.walk_ext(low_vaddr);
-    KTEST_REQUIRE_TRUE(exec.has_value());
-    KTEST_EXPECT_TRUE((exec.value().prot & vm_prot::EXECUTE) != 0);
-
-    KTEST_REQUIRE_TRUE(space.unmap_page(low_vaddr).has_value());
-    kernel::mm::g_page_frame_allocator.free(frame);
 }
 
 // Reject duplicate/unaligned maps and non-canonical addresses, while retaining

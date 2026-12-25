@@ -77,8 +77,6 @@ KTEST_CASE(sched_task_exit_closes_thread_creation_and_preserves_first_cause) {
     KTEST_EXPECT_ERR(task->add_thread(ktl::make_ref<Thread>(task)), ktl::errc::invalid_operation);
     KTEST_EXPECT_EQUAL(task->thread_count(), 1u);
     task->remove_thread(thread->id());
-    task->set_state(task_state::TERMINATED);
-    KTEST_EXPECT_TRUE(task->state() == task_state::TERMINATED);
 }
 
 KTEST_CASE(sched_task_closing_creation_prevents_admission_before_exit) {

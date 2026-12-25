@@ -42,10 +42,8 @@ KTEST_CASE(spinlock_irq_lock_guard_masks_and_nests) {
         KTEST_EXPECT_TRUE(!kernel::arch::interrupts_enabled());  // inner restore keeps IF masked (outer holds)
     }
     KTEST_EXPECT_TRUE(kernel::arch::interrupts_enabled());  // outer restore re-enables
-}
 
-// save_and_disable / restore round-trips the interrupt-enable flag.
-KTEST_CASE(interrupts_save_restore_roundtrip) {
+    // Also exercise the underlying save/restore operation directly.
     kernel::arch::enable_interrupts();
     uint64_t flags = kernel::arch::save_and_disable_interrupts();
     KTEST_EXPECT_TRUE(!kernel::arch::interrupts_enabled());  // disabled by the save

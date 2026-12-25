@@ -17,7 +17,6 @@ KTEST_CASE(ktl_maybe_basic_operations) {
 
     KTEST_EXPECT_ALL(!empty.has_value(), value.has_value());
     KTEST_EXPECT_ALL(static_cast<bool>(value), !static_cast<bool>(empty));
-    if (!value) { KTEST_EXPECT_TRUE(false); }
     KTEST_EXPECT_TRUE(value.value() == 5);
 
     KTEST_EXPECT_VALUE(value.map([](int v) { return v * 2; }), 10);

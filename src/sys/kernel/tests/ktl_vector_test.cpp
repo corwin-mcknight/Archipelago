@@ -8,21 +8,6 @@ using namespace kernel::testing;
 
 KTEST_MODULE("ktl/vector");
 
-KTEST_CASE(ktl_vector_push_and_index) {
-    ktl::vector<int> vec;
-    KTEST_REQUIRE_TRUE(vec.empty());
-
-    KTEST_REQUIRE_TRUE(vec.push_back(1));
-    KTEST_REQUIRE_TRUE(vec.push_back(2));
-    KTEST_REQUIRE_TRUE(vec.push_back(3));
-
-    KTEST_EXPECT_ALL(vec.size() == 3, vec.capacity() >= vec.size());
-    KTEST_EXPECT_ALL(vec[0] == 1, vec[1] == 2, vec[2] == 3);
-
-    KTEST_EXPECT_VALUE(vec.back(), 3);
-    KTEST_EXPECT_FALSE(vec.at(10).has_value());
-}
-
 KTEST_CASE(ktl_vector_checked_access_borrows_elements) {
     struct Element {
         explicit Element(int v) : value(v) {}
@@ -179,6 +164,7 @@ KTEST_CASE(ktl_vector_iterators) {
     const auto& const_ref = vec;
     KTEST_EXPECT_EQUAL(static_cast<size_t>(const_ref.end() - const_ref.begin()), const_ref.size());
     KTEST_EXPECT_EQUAL(*(const_ref.begin() + 3), 3);
+    KTEST_EXPECT_EQUAL(const_ref[3], 3);
 }
 
 KTEST_CASE(ktl_vector_range_for) {
@@ -207,6 +193,7 @@ KTEST_CASE(ktl_vector_growth_preserves_elements) {
     for (int i = 0; i < 100; ++i) { KTEST_REQUIRE_TRUE(vec.push_back(i)); }
 
     KTEST_REQUIRE_TRUE(vec.size() == 100);
+    KTEST_EXPECT_TRUE(vec.capacity() >= vec.size());
     for (int i = 0; i < 100; ++i) { KTEST_EXPECT_EQUAL(vec[static_cast<size_t>(i)], i); }
 }
 
@@ -221,11 +208,4 @@ KTEST_CASE(ktl_vector_non_default_constructible) {
 
     KTEST_REQUIRE_TRUE(vec.size() == 10);
     KTEST_EXPECT_EQUAL(vec[9].value, 9);
-}
-
-KTEST_CASE(ktl_vector_const_index) {
-    ktl::vector<int> vec;
-    KTEST_REQUIRE_TRUE(vec.push_back(7));
-    const ktl::vector<int>& cref = vec;
-    KTEST_EXPECT_EQUAL(cref[0], 7);
 }

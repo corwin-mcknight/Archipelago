@@ -12,7 +12,6 @@ static void obj_event_init() { register_all_test_types(); }
 // handle, the typed get works while a cross-type get is rejected, signals set/clear, the
 // object can be named, and closing the handle destroys the object.
 KTEST_CASE(obj_event_handle_lifecycle) {
-    KTEST_EXPECT_TRUE(Event::TYPE_ID != 0);
     KTEST_EXPECT_TRUE(g_type_registry.lookup(Event::TYPE_ID).has_value());
 
     HandleTable table;

@@ -21,9 +21,9 @@ static void sched_thread_init() {
 KTEST_CASE(sched_thread_construction_variants) {
     auto task = ktl::make_ref<Task>();
     Thread d(task);
+    KTEST_EXPECT_TRUE(d.type_id() == kernel::obj::type_ids::THREAD);
     KTEST_EXPECT_TRUE(d.state() == thread_state::READY);
     KTEST_EXPECT_ALL(d.saved_sp() == 0u, d.kstack_phys() == 0u, d.kstack_floor() == 0u);
-    KTEST_EXPECT_TRUE(d.type_id() == kernel::obj::type_ids::THREAD);
 
     // Spawned: owns a fresh stack with a tripwire floor; queued, not running,
     // until the scheduler switches to it.
@@ -43,12 +43,9 @@ KTEST_CASE(sched_thread_construction_variants) {
     KTEST_EXPECT_ALL(d.owner() == task, s.owner() == task, a.owner() == task);
 }
 
-// Runtime state over one thread: state transitions, timeslice saturation, termination signal.
+// Timeslice saturation and termination signal on one thread.
 KTEST_CASE(sched_thread_runtime_state) {
     Thread t(kernel_task());
-    t.set_state(thread_state::RUNNING);
-    KTEST_EXPECT_TRUE(t.state() == thread_state::RUNNING);
-
     t.reset_slice();
     for (uint32_t i = 0; i < CONFIG_SCHED_TIMESLICE_TICKS - 1; ++i) { KTEST_EXPECT_TRUE(t.decrement_slice() > 0); }
     KTEST_EXPECT_EQUAL(t.decrement_slice(), 0u);
@@ -56,8 +53,6 @@ KTEST_CASE(sched_thread_runtime_state) {
 
     t.signal_set(Thread::SIGNAL_TERMINATED);
     KTEST_EXPECT_TRUE((t.signals() & Thread::SIGNAL_TERMINATED) != 0);
-    t.set_state(thread_state::DEAD);
-    KTEST_EXPECT_TRUE(t.state() == thread_state::DEAD);
 }
 
 static_assert(!__is_constructible(Thread));

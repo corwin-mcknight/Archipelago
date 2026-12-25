@@ -41,9 +41,10 @@ KTEST_CASE(obj_handle_table_close_destroys_object) {
 KTEST_CASE(obj_handle_table_lookups_pin_object_after_close) {
     bool destroyed = false;
     HandleTable table;
-    KTEST_UNWRAP(id, table.emplace<TestObjA>(RIGHT_READ, &destroyed));
+    KTEST_UNWRAP(id, table.emplace<TestObjA>(RIGHT_READ | RIGHT_SIGNAL, &destroyed));
     KTEST_UNWRAP(typed, table.get<TestObjA>(id, RIGHT_READ));
-    KTEST_UNWRAP(verified, table.verify(id, RIGHT_READ));
+    KTEST_UNWRAP(verified, table.verify(id, RIGHT_READ, TEST_TYPE_A));
+    KTEST_EXPECT_EQUAL(verified.rights, RIGHT_READ | RIGHT_SIGNAL);
 
     KTEST_REQUIRE_TRUE(table.close(id).is_ok());
     KTEST_UNWRAP(reused, table.emplace<TestObjB>(RIGHT_READ));
@@ -83,13 +84,6 @@ KTEST_CASE(obj_handle_table_generation_counter) {
     KTEST_UNWRAP(id2, table.emplace<TestObjA>(RIGHTS_ALL));
     KTEST_EXPECT_ALL(id1.index == id2.index, id1.generation != id2.generation, !table.is_valid(id1),
                      table.is_valid(id2));
-}
-
-KTEST_CASE(obj_handle_table_verify_reports_metadata) {
-    HandleTable table;
-    KTEST_UNWRAP(id, table.emplace<TestObjA>(RIGHT_READ | RIGHT_SIGNAL));
-    KTEST_UNWRAP(verified, table.verify(id, 0, TEST_TYPE_A));
-    KTEST_EXPECT_TRUE(verified.rights == (RIGHT_READ | RIGHT_SIGNAL));
 }
 
 KTEST_CASE(obj_handle_table_snapshot_appends_live_metadata) {

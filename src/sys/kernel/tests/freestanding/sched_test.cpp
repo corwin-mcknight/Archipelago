@@ -24,29 +24,21 @@ using kernel::testing::spawn_fn;
 
 KTEST_MODULE("kernel/sched");
 
-KTEST_CASE(sched_current_is_kshell_thread) {
+KTEST_CASE(sched_yield_interleaves) {
     auto self = current();
     KTEST_REQUIRE_TRUE(static_cast<bool>(self));
     KTEST_EXPECT_TRUE(self->state() == thread_state::RUNNING);
-}
 
-KTEST_CASE(sched_spawn_runs) {
-    volatile int flag = 0;
-    auto body         = [&] { flag = 1; };
-    KTEST_UNWRAP(t, spawn_fn("flagger", body));
-    KTEST_YIELD_UNTIL(flag == 1);
-}
-
-KTEST_CASE(sched_yield_interleaves) {
-    volatile int pings = 0;
-    auto body          = [&] {
+    ktl::atomic<int> pings{0};
+    auto body = [&] {
         for (int i = 0; i < 5; ++i) {
-            pings = pings + 1;
+            (void)pings.fetch_add(1);
             kernel::sched::yield();
         }
     };
     KTEST_UNWRAP(t, spawn_fn("pinger", body));
-    KTEST_YIELD_UNTIL(pings == 5);
+    KTEST_YIELD_UNTIL(pings.load() == 5);
+    (void)t->wait_signals(Thread::SIGNAL_TERMINATED);
 }
 
 KTEST_CASE(sched_exit_reaps_thread) {

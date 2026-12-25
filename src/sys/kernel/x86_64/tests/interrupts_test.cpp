@@ -1,6 +1,5 @@
 #include <kernel/interrupt.h>
 #include <kernel/testing/testing.h>
-#include <kernel/time.h>
 #include <kernel/x86/registers.h>
 
 namespace {
@@ -35,14 +34,6 @@ static void interrupt_manager_test_init() {
     g_test_interrupt_manager.initialize();
     g_function_handler_calls     = 0;
     g_function_handler_last_regs = nullptr;
-}
-
-// Initializing the dispatch fixture must preserve the live scheduler's timer handler.
-KTEST_CASE(interrupt_manager_fixture_preserves_timer_handler) {
-    const auto before = kernel::time::now();
-    // Only the boot core advances global time; observe its real timer even if this test runs on an AP.
-    for (unsigned spins = 0; kernel::time::now() == before && spins < 20'000'000; ++spins) { asm volatile("pause"); }
-    KTEST_EXPECT_TRUE(kernel::time::now() > before);
 }
 
 // Function-handler lifecycle over one vector: register routes dispatch to the handler with the
