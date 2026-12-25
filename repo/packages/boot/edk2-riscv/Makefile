@@ -20,8 +20,8 @@ ifeq ($(ARCH),riscv64)
 	@if [ ! -f "$(S)/$(CODE_FD)" ] || [ ! -f "$(S)/$(VARS_FD)" ]; then \
 		echo "[plume] Fetching EDK2 RiscVVirt firmware ($(EDK2_COMMIT))..."; \
 		mkdir -p $(S); \
-		curl -fsSL -o $(S)/$(CODE_FD).tmp $(EDK2_URL)/$(CODE_FD) && \
-		curl -fsSL -o $(S)/$(VARS_FD).tmp $(EDK2_URL)/$(VARS_FD) && \
+		curl -fsSL --retry 3 -o $(S)/$(CODE_FD).tmp $(EDK2_URL)/$(CODE_FD) && \
+		curl -fsSL --retry 3 -o $(S)/$(VARS_FD).tmp $(EDK2_URL)/$(VARS_FD) && \
 		echo "$(CODE_SHA256)  $(S)/$(CODE_FD).tmp" | sha256sum -c - && \
 		echo "$(VARS_SHA256)  $(S)/$(VARS_FD).tmp" | sha256sum -c - && \
 		mv $(S)/$(CODE_FD).tmp $(S)/$(CODE_FD) && \
