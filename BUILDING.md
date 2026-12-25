@@ -81,7 +81,7 @@ The JH7110 job validates compilation and packaging; **physical-board testing rem
 Reproduce hosted checks with the commands above and the focused scripts `tools/dev python3 tools/host-portability-check.py` and `tools/dev python3 tools/host-coverage-check.py`. The coverage gate is `make host-coverage COV_MIN=85`. CI passes explicit QEMU controls through Make and Plume:
 
 ```bash
-make test ARCH=riscv64 QEMU_JOBS=2 QEMU_BOOT_TIMEOUT=120 \
+make test ARCH=riscv64 QEMU_JOBS=4 QEMU_BOOT_TIMEOUT=120 \
   QEMU_COMMAND_TIMEOUT=15 QEMU_TEST_TIMEOUT=30 QEMU_RETRIES=1
 make uboot-test
 make install 'ARCH=riscv64^jh7110'

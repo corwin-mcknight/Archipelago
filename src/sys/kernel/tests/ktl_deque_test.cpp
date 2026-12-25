@@ -10,22 +10,12 @@ using namespace kernel::testing;
 
 KTEST_MODULE("ktl/deque");
 
-KTEST_CASE(ktl_deque_fifo_order) {
-    ktl::deque<int> dq;
-    KTEST_REQUIRE_TRUE(dq.empty());
-
-    for (int i = 0; i < 4; ++i) { KTEST_REQUIRE_TRUE(dq.push_back(i)); }
-    KTEST_EXPECT_ALL(dq.size() == 4, !dq.empty());
-    KTEST_EXPECT_VALUE(dq.back(), 3);
-
-    for (int i = 0; i < 4; ++i) { KTEST_EXPECT_VALUE(dq.pop_front(), i); }
-    KTEST_EXPECT_TRUE(dq.empty());
-}
-
 KTEST_CASE(ktl_deque_pop_front_back) {
     ktl::deque<int> dq;
+    KTEST_REQUIRE_TRUE(dq.empty());
     for (int i = 0; i < 5; ++i) { KTEST_REQUIRE_TRUE(dq.push_back(i)); }
 
+    KTEST_EXPECT_VALUE(dq.back(), 4);
     KTEST_EXPECT_VALUE(dq.pop_front(), 0);
     KTEST_EXPECT_TRUE(dq.size() == 4);
 

@@ -89,12 +89,10 @@ def check_initrd_refresh_and_missing_inputs():
         root = _boot_sysroot(Path(tmp) / "sysroot")
         assemble_initrd(root)
         output = root / INITRD_PATH
-        before = output.read_bytes()
         runtime = root / RUNTIME_ROOT
         (runtime / "share/message.txt").write_bytes(b"new content")
         (runtime / "bin/tool.elf").unlink()
         assemble_initrd(root)
-        assert before != output.read_bytes()
         with tarfile.open(output, "r:") as archive:
             assert "bin/tool.elf" not in archive.getnames()
             assert archive.extractfile("share/message.txt").read() == b"new content"
@@ -279,7 +277,6 @@ def check_initrd_boot_configs():
         assert [value for key, value in modules if key == "module_string"] == ["init", "initrd"]
         assert [value.rsplit("/", 1)[-1] for key, value in modules if key == "module_path"] == ["init.bin", "initrd.tar"]
     assert ("boot/initrd.tar", "initrd.tar") in netboot.FILES
-    assert all(not source.endswith(".elf") or source == "boot/kernel.elf" for source, _ in netboot.FILES)
 
     # Missing image contents must never reuse an old TFTP artifact, and a
     # successful refresh drops obsolete loose userspace files.

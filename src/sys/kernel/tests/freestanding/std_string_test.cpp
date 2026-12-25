@@ -6,7 +6,7 @@ using namespace kernel::testing;
 
 KTEST_MODULE("std/string");
 
-KTEST_CASE(std_memcpy_and_memmove) {
+KTEST_CASE(std_byte_operations) {
     // memcpy into a distinct buffer copies every byte and returns dest.
     char source[]       = {'A', 'B', 'C', 'D', 'E'};
     char destination[5] = {};
@@ -37,12 +37,10 @@ KTEST_CASE(std_memcpy_and_memmove) {
     result      = memmove(self, self, sizeof(self));
     KTEST_EXPECT_TRUE(result == self);
     KTEST_EXPECT_ALL(self[0] == 'X', self[1] == 'Y', self[2] == 'Z');
-}
 
-KTEST_CASE(std_memset) {
     // Fill sets every byte and returns dest.
     char buffer[16];
-    void* result = memset(buffer, 0xAB, sizeof(buffer));
+    result = memset(buffer, 0xAB, sizeof(buffer));
     KTEST_EXPECT_TRUE(result == buffer);
     for (size_t i = 0; i < sizeof(buffer); ++i) { KTEST_EXPECT_EQUAL(static_cast<unsigned char>(buffer[i]), 0xAB); }
 
@@ -52,9 +50,7 @@ KTEST_CASE(std_memset) {
     result            = memset(untouched, 0xCC, zero_bytes);
     KTEST_EXPECT_TRUE(result == untouched);
     KTEST_EXPECT_ALL(untouched[0] == 'L', untouched[1] == 'M', untouched[2] == 'N');
-}
 
-KTEST_CASE(std_memcmp) {
     const char lhs[]         = {'a', 'b', 'c', 'd'};
     const char rhs_equal[]   = {'a', 'b', 'c', 'd'};
     const char rhs_greater[] = {'a', 'b', 'c', 'e'};
@@ -66,9 +62,7 @@ KTEST_CASE(std_memcmp) {
 
     // Zero length must not dereference either pointer.
     KTEST_EXPECT_EQUAL(memcmp(nullptr, nullptr, 0), 0);
-}
 
-KTEST_CASE(std_strlen) {
     KTEST_EXPECT_EQUAL(strlen(""), static_cast<size_t>(0));
     KTEST_EXPECT_EQUAL(strlen("archipelago"), static_cast<size_t>(11));
 }

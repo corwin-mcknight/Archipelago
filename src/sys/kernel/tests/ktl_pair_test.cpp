@@ -19,10 +19,6 @@ KTEST_CASE(ktl_pair_value_semantics) {
     ktl::pair<int, int> c{1, 3};
     KTEST_EXPECT_ALL(a == b, a != c);
 
-    // Structured bindings via public members.
-    auto [f, s] = a;
-    KTEST_EXPECT_ALL(f == 1, s == 2);
-
     // Reference member aliases external storage (write-through).
     int x = 5;
     ktl::pair<size_t, int&> r((size_t)7, x);

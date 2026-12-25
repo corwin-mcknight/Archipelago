@@ -27,7 +27,6 @@ class EnvironmentChecks(unittest.TestCase):
             root = Path(temporary).resolve() / "checkout with spaces"
             (root / "tools").mkdir(parents=True)
             source = ROOT / "tools/dev"
-            self.assertTrue(source.exists(), "tools/dev must implement the command environment")
             shutil.copy(source, root / "tools/dev")
             fake = Path(temporary) / "commands"
             executable(fake / "uname", f"echo {system}")
@@ -64,7 +63,6 @@ class EnvironmentChecks(unittest.TestCase):
             root = Path(temporary)
             (root / "tools").mkdir()
             source = ROOT / "tools/dev"
-            self.assertTrue(source.exists(), "tools/dev must implement the command environment")
             shutil.copy(source, root / "tools/dev")
             executable(root / "commands/uname", "echo Linux")
             executable(root / "commands/brew", 'echo "brew should not run" >&2; exit 99')
@@ -76,7 +74,6 @@ class EnvironmentChecks(unittest.TestCase):
 
     def doctor(self):
         path = ROOT / "tools/doctor.py"
-        self.assertTrue(path.exists(), "doctor must diagnose missing and obsolete tools")
         spec = importlib.util.spec_from_file_location("native_doctor", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)

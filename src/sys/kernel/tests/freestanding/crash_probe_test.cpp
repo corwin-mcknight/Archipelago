@@ -10,22 +10,12 @@ namespace { uint64_t g_probe_anchor = 0xa5a5'a5a5'a5a5'a5a5ULL; }  // namespace
 
 KTEST_MODULE("crash_probe");
 
-KTEST_CASE(crash_probe_mapped_global) {
+KTEST_CASE(crash_probe_mapped_and_unmapped_addresses) {
     KTEST_EXPECT_TRUE(kernel::crash::arch::probe_readable(reinterpret_cast<uintptr_t>(&g_probe_anchor)));
-}
-
-KTEST_CASE(crash_probe_mapped_stack) {
     volatile uint64_t local = 1;
     KTEST_EXPECT_TRUE(kernel::crash::arch::probe_readable(reinterpret_cast<uintptr_t>(&local)));
-}
-
-KTEST_CASE(crash_probe_rejects_non_canonical) {
     KTEST_EXPECT_FALSE(kernel::crash::arch::probe_readable(0xdead'beef'dead'beefULL));
-}
-
-KTEST_CASE(crash_probe_rejects_null) { KTEST_EXPECT_FALSE(kernel::crash::arch::probe_readable(0)); }
-
-KTEST_CASE(crash_probe_rejects_far_unmapped) {
+    KTEST_EXPECT_FALSE(kernel::crash::arch::probe_readable(0));
     // 64 GiB past the HHDM base: canonical higher-half, but far beyond the test
     // VM's RAM and Limine's 4 GiB direct map, so provably unmapped.
     KTEST_REQUIRE_TRUE(kernel::mm::direct_map_ready());
@@ -33,18 +23,15 @@ KTEST_CASE(crash_probe_rejects_far_unmapped) {
         kernel::crash::arch::probe_readable(kernel::mm::direct_map_address(kernel::mm::physical_address(64ull << 30))));
 }
 
-KTEST_CASE(crash_walk_rejects_wrapping_rbp) {
+KTEST_CASE(crash_walk_rejects_invalid_frame_pointers) {
     // Canonical, higher-half, 8-aligned -- but rbp+8 would wrap to 0.
     auto bt = kernel::crash::walk_frame_pointers(0xffff'ffff'ffff'fff8ULL);
     KTEST_EXPECT_EQUAL(bt.depth, static_cast<size_t>(0));
-}
 
-KTEST_CASE(crash_walk_rejects_unmapped_rbp) {
     // Plausible-looking rbp pointing into provably unmapped higher-half memory:
     // must terminate the walk instead of dereferencing.
     KTEST_REQUIRE_TRUE(kernel::mm::direct_map_ready());
-    auto bt =
-        kernel::crash::walk_frame_pointers(kernel::mm::direct_map_address(kernel::mm::physical_address(64ull << 30)));
+    bt = kernel::crash::walk_frame_pointers(kernel::mm::direct_map_address(kernel::mm::physical_address(64ull << 30)));
     KTEST_EXPECT_EQUAL(bt.depth, static_cast<size_t>(0));
 }
 

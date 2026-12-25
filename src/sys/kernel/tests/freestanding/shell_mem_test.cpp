@@ -14,11 +14,8 @@ KTEST_CASE(shell_mem_summary) {
     KTEST_EXPECT_TRUE(contains(out, "pages:"));
     KTEST_EXPECT_TRUE(contains(out, "heap:"));
     KTEST_EXPECT_TRUE(contains(out, "kernel aspace:"));
-}
 
-KTEST_CASE(shell_mem_protocol_mode_escape_hygiene) {
-    ktl::string_view out = run_shell("mem", true);
-    KTEST_EXPECT_TRUE(out.size() > 0);
+    out = run_shell("mem", true);
     bool clean = true;
     for (size_t i = 0; i < out.size(); ++i) {
         if (out[i] == '\x1b') { clean = false; }

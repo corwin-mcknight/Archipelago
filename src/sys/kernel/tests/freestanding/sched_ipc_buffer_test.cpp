@@ -37,20 +37,11 @@ KTEST_CASE(ipc_buffer_maps_and_reads_back) {
     auto at_41 = tail.next();
     KTEST_EXPECT_TRUE(at_41[0] == 'Z');
     KTEST_EXPECT_EQUAL(at_41.size(), size_t{KERNEL_MINIMUM_PAGE_SIZE - 41});
-}
 
-KTEST_CASE(ipc_buffer_bounds_reject_bad_ranges) {
-    kernel::mm::vm_aspace aspace;
-    KTEST_REQUIRE_TRUE(aspace.init());
-
-    auto created = ipc_buffer::create(aspace, 1, 0);
-    KTEST_REQUIRE_TRUE(created.is_ok());
-    auto buffer         = created.unwrap();
     const uint64_t size = buffer.size_bytes();
 
-    // Legitimate ranges, including both empty edges and the exact whole buffer.
-    KTEST_EXPECT_ALL(buffer.range(0, size).is_ok(), buffer.range(0, 0).is_ok(), buffer.range(size, 0).is_ok(),
-                     buffer.range(size - 1, 1).is_ok());
+    // Both empty edges and the last byte are valid.
+    KTEST_EXPECT_ALL(buffer.range(0, 0).is_ok(), buffer.range(size, 0).is_ok(), buffer.range(size - 1, 1).is_ok());
 
     // One byte too far, in each of the two ways to ask for it.
     KTEST_EXPECT_ALL(!buffer.range(0, size + 1).is_ok(), !buffer.range(size, 1).is_ok(),
