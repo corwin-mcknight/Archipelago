@@ -79,27 +79,20 @@ KTEST_CASE(ktl_maybe_ref_basics) {
     KTEST_EXPECT_EQUAL(x, 7);
 
     KTEST_EXPECT_EQUAL(ref.expect("present"), 7);
-
-    ref.reset();
-    KTEST_EXPECT_FALSE(ref.has_value());
-}
-
-KTEST_CASE(ktl_maybe_ref_combinators) {
-    int x = 5;
-    ktl::maybe<int&> ref{x};
-    ktl::maybe<int&> empty;
-
-    KTEST_EXPECT_VALUE(ref.map([](int& v) { return v * 2; }), 10);
+    KTEST_EXPECT_VALUE(ref.map([](int& v) { return v * 2; }), 14);
     KTEST_EXPECT_FALSE(empty.map([](int& v) { return v * 2; }).has_value());
 
     int seen = 0;
     ref.inspect([&](int& v) { seen = v; });
-    KTEST_EXPECT_EQUAL(seen, 5);
+    KTEST_EXPECT_EQUAL(seen, 7);
 
     int y          = 1;
     auto recovered = empty.or_else([&]() -> ktl::maybe<int&> { return ktl::maybe<int&>(y); });
     KTEST_REQUIRE_TRUE(recovered.has_value());
     KTEST_EXPECT_TRUE(&recovered.value() == &y);
+
+    ref.reset();
+    KTEST_EXPECT_FALSE(ref.has_value());
 }
 
 namespace {

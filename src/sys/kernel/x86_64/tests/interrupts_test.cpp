@@ -52,16 +52,14 @@ KTEST_CASE(interrupt_manager_function_handler_dispatch_and_clear) {
     g_test_interrupt_manager.dispatch_interrupt(kernel_test_interrupt_no, &frame);
 
     KTEST_EXPECT_EQUAL(g_function_handler_calls, 1);
-}
 
-KTEST_CASE(interrupt_manager_dispatches_object_handler) {
+    // Reuse the cleared vector for an object handler.
     counting_handler handler{};
-    register_frame_t frame{};
-    frame.int_no = kernel_test_interrupt_no;
 
     g_test_interrupt_manager.register_interrupt(kernel_test_interrupt_no, &handler, 0);
     g_test_interrupt_manager.dispatch_interrupt(kernel_test_interrupt_no, &frame);
 
+    KTEST_EXPECT_EQUAL(g_function_handler_calls, 1);
     KTEST_EXPECT_EQUAL(handler.call_count, 1);
     KTEST_EXPECT_TRUE(handler.last_regs == &frame);
 

@@ -123,15 +123,6 @@ KTEST_CASE(early_heap_alignment) {
     }
 }
 
-// Story: degenerate inputs -- freeing null is a no-op and a zero-size alloc
-// returns null without poisoning the heap.
-KTEST_CASE(early_heap_degenerate_inputs) {
-    reset_shared_heap(512);
-    g_test_heap.free(nullptr);
-    KTEST_EXPECT_TRUE(g_test_heap.alloc(0, 16) == nullptr);
-    KTEST_REQUIRE_TRUE(g_test_heap.alloc(64, 16) != nullptr);
-}
-
 KTEST_CASE(early_heap_many_small_allocations_stress) {
     reset_shared_heap(shared_heap_size);
 
@@ -160,6 +151,8 @@ KTEST_CASE(early_heap_reinitialization_cycles) {
 
     for (size_t cycle = 0; cycle < cycle_count; ++cycle) {
         reset_shared_heap(512);
+        g_test_heap.free(nullptr);
+        KTEST_EXPECT_TRUE(g_test_heap.alloc(0, 16) == nullptr);
 
         void* a = g_test_heap.alloc(64, 16);
         void* b = g_test_heap.alloc(96, 32);

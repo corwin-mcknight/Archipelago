@@ -14,11 +14,7 @@ using namespace kernel::syscalls;
 
 KTEST_MODULE("kernel/syscalls");
 
-KTEST_CASE(syscall_pair_install_rolls_back) {
-    kernel::mm::vm_aspace aspace;
-    KTEST_REQUIRE_TRUE(aspace.init());
-    KTEST_UNWRAP(buffer, ipc_buffer::create(aspace, 2, 0));
-    KTEST_UNWRAP(output, buffer.range(KERNEL_MINIMUM_PAGE_SIZE - 8, 16));
+static void check_pair_install(const IpcRange& output) {
     HandleTable table;
     auto first  = ktl::make_ref<Event>();
     auto second = ktl::make_ref<Event>();
@@ -40,6 +36,7 @@ KTEST_CASE(syscall_pair_install_rolls_back) {
     KTEST_UNWRAP(a, table.get<Event>(unpack_handle(handles[0]), RIGHT_READ));
     KTEST_UNWRAP(b, table.get<Event>(unpack_handle(handles[1]), RIGHT_READ));
     KTEST_EXPECT_ALL(a == first, b == second, table.count() == 2);
+    output.write(marker, sizeof(marker));  // Socket creation must publish its own handles.
 }
 
 KTEST_CASE(syscall_socket_partial_page_transfers) {
@@ -53,8 +50,10 @@ KTEST_CASE(syscall_socket_partial_page_transfers) {
     thread->set_ipc(buffer);
     constexpr size_t PAGE = KERNEL_MINIMUM_PAGE_SIZE;
 
-    KTEST_REQUIRE_EQUAL(sys_socket_create(*thread, PAGE - 8), uint64_t{0});
+    // Exercise rollback on the same cross-page result slot that will receive the socket handles.
     KTEST_UNWRAP(pair, buffer.range(PAGE - 8, 16));
+    check_pair_install(pair);
+    KTEST_REQUIRE_EQUAL(sys_socket_create(*thread, PAGE - 8), uint64_t{0});
     uint64_t handles[2];
     pair.read(handles, sizeof(handles));
     const size_t offsets[] = {0, PAGE - 16};

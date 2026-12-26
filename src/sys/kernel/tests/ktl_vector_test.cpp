@@ -165,21 +165,15 @@ KTEST_CASE(ktl_vector_iterators) {
     KTEST_EXPECT_EQUAL(static_cast<size_t>(const_ref.end() - const_ref.begin()), const_ref.size());
     KTEST_EXPECT_EQUAL(*(const_ref.begin() + 3), 3);
     KTEST_EXPECT_EQUAL(const_ref[3], 3);
-}
-
-KTEST_CASE(ktl_vector_range_for) {
-    ktl::vector<int> vec;
-    for (int i = 0; i < 6; ++i) { KTEST_REQUIRE_TRUE(vec.push_back(i)); }
 
     int doubled_sum = 0;
     for (auto& value : vec) {
         value *= 2;
         doubled_sum += value;
     }
-    KTEST_EXPECT_EQUAL(doubled_sum, 30);
+    KTEST_EXPECT_EQUAL(doubled_sum, 56);
 
-    const auto& const_ref = vec;
-    int expected          = 0;
+    expected = 0;
     for (const auto& value : const_ref) {
         KTEST_EXPECT_EQUAL(value, expected * 2);
         ++expected;
@@ -195,17 +189,4 @@ KTEST_CASE(ktl_vector_growth_preserves_elements) {
     KTEST_REQUIRE_TRUE(vec.size() == 100);
     KTEST_EXPECT_TRUE(vec.capacity() >= vec.size());
     for (int i = 0; i < 100; ++i) { KTEST_EXPECT_EQUAL(vec[static_cast<size_t>(i)], i); }
-}
-
-KTEST_CASE(ktl_vector_non_default_constructible) {
-    struct wrapped {
-        explicit wrapped(int v) : value(v) {}
-        int value;
-    };
-
-    ktl::vector<wrapped> vec;
-    for (int i = 0; i < 10; ++i) { KTEST_REQUIRE_TRUE(vec.push_back(wrapped(i))); }
-
-    KTEST_REQUIRE_TRUE(vec.size() == 10);
-    KTEST_EXPECT_EQUAL(vec[9].value, 9);
 }

@@ -52,6 +52,15 @@ KTEST_CASE(ipc_buffer_maps_and_reads_back) {
     KTEST_EXPECT_FALSE(buffer.range(0xFFFFFFFFFFFFFF00ull, 0x200).is_ok());
     KTEST_EXPECT_FALSE(buffer.range(0x200, 0xFFFFFFFFFFFFFF00ull).is_ok());
     KTEST_EXPECT_FALSE(buffer.range(0xFFFFFFFFFFFFFFFFull, 0xFFFFFFFFFFFFFFFFull).is_ok());
+
+    // Still mapped: taking the slot again must be refused rather than aliasing the live buffer.
+    auto collision = ipc_buffer::create(aspace, 1, 0);
+    KTEST_EXPECT_TRUE(collision.is_err());
+
+    KTEST_REQUIRE_TRUE(aspace.root().unmap(buffer.user_base(), buffer.size_bytes()).is_ok());
+
+    auto reused = ipc_buffer::create(aspace, 1, 0);
+    KTEST_EXPECT_TRUE(reused.is_ok());
 }
 
 KTEST_CASE(ipc_buffer_multi_page_and_slots) {
@@ -84,28 +93,6 @@ KTEST_CASE(ipc_buffer_multi_page_and_slots) {
         KTEST_EXPECT_EQUAL(chunk[0], static_cast<uint8_t>('a' + page));
         KTEST_EXPECT_TRUE(marker.next().empty());
     }
-}
-
-// A slot is only reusable once its address range is free again. release_thread_ipc() unmaps before
-// returning the slot to the task's bitmap for exactly this reason: a task that spawns and reaps
-// workers hands the same slot out repeatedly, and without the unmap the second thread to hold it
-// would fail to map over the first one's buffer.
-KTEST_CASE(ipc_buffer_slot_is_reusable_only_after_unmap) {
-    kernel::mm::vm_aspace aspace;
-    KTEST_REQUIRE_TRUE(aspace.init());
-
-    auto first = ipc_buffer::create(aspace, 1, 0);
-    KTEST_REQUIRE_TRUE(first.is_ok());
-    auto buffer    = first.unwrap();
-
-    // Still mapped: taking the slot again must be refused rather than aliasing the live buffer.
-    auto collision = ipc_buffer::create(aspace, 1, 0);
-    KTEST_EXPECT_TRUE(collision.is_err());
-
-    KTEST_REQUIRE_TRUE(aspace.root().unmap(buffer.user_base(), buffer.size_bytes()).is_ok());
-
-    auto reused = ipc_buffer::create(aspace, 1, 0);
-    KTEST_EXPECT_TRUE(reused.is_ok());
 }
 
 KTEST_CASE(ipc_buffer_rejects_oversized_requests) {

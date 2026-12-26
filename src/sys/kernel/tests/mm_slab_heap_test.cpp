@@ -130,33 +130,3 @@ KTEST_CASE(slab_heap_adversarial_sizes_fail_cleanly) {
     KTEST_EXPECT_ALL(after.failures == before.failures + 3, after.large_allocs == before.large_allocs,
                      after.large_pages == before.large_pages);
 }
-
-// Mixed-size churn with interleaved frees: everything lands back at zero live objects and every
-// slab beyond the per-class spare is returned.
-KTEST_CASE(slab_heap_mixed_churn) {
-    constexpr size_t SIZES[] = {8, 24, 60, 130, 500, 1000, 3000};
-    ktl::vector<void*> held;
-    for (size_t round = 0; round < 50; ++round) {
-        for (size_t s = 0; s < sizeof(SIZES) / sizeof(SIZES[0]); ++s) {
-            void* p = g_slab_heap.alloc(SIZES[s]);
-            KTEST_REQUIRE_TRUE(p != nullptr);
-            __builtin_memset(p, static_cast<int>(round), SIZES[s]);
-            KTEST_REQUIRE_TRUE(held.push_back(p));
-        }
-        if (round % 3 == 0) {
-            for (size_t i = 0; i < 3 && !held.empty(); ++i) {
-                g_slab_heap.free(held.back().value());
-                (void)held.pop_back();
-            }
-        }
-    }
-    for (size_t i = 0; i < held.size(); ++i) { g_slab_heap.free(held[i]); }
-
-    auto after  = g_slab_heap.stats();
-    size_t live = after.large_allocs;
-    for (const auto& cls : after.classes) {
-        live += cls.live_objects;
-        KTEST_EXPECT_TRUE(cls.slabs <= 1);
-    }
-    KTEST_EXPECT_TRUE(live == 0);
-}

@@ -76,7 +76,12 @@ KTEST_CASE(kernel_aspace_adopted_from_boot_tables) {
     // ACTIVE), not a bootloader table squatting in reclaimable memory the PMM
     // could hand out as free.
     {
-        uintptr_t root              = kernel::arch::active_translation_root();
+        const uintptr_t root = kernel::arch::active_translation_root();
+#if defined(__riscv)
+        // Sv39 exposes a physical frame address here. x86 CR3 may contain flags.
+        KTEST_REQUIRE_TRUE(root != 0);
+        KTEST_EXPECT_EQUAL(root & 0xFFFull, 0ull);
+#endif
         const page_descriptor* desc = g_page_descriptors.lookup(root & ~static_cast<uintptr_t>(0xFFF));
         KTEST_REQUIRE_TRUE(desc != nullptr);
         KTEST_EXPECT_TRUE(desc->state == page_state::ACTIVE);

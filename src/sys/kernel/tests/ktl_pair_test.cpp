@@ -7,25 +7,17 @@ using namespace kernel::testing;
 
 KTEST_MODULE("ktl/pair");
 
-KTEST_CASE(ktl_pair_value_semantics) {
-    ktl::pair<int, char> p{7, 'a'};
-    KTEST_EXPECT_ALL(p.first == 7, p.second == 'a');
-
-    ktl::pair<int, char> def;
-    KTEST_EXPECT_TRUE(def.first == 0);
-
-    ktl::pair<int, int> a{1, 2};
-    ktl::pair<int, int> b{1, 2};
-    ktl::pair<int, int> c{1, 3};
-    KTEST_EXPECT_ALL(a == b, a != c);
-
-    // Reference member aliases external storage (write-through).
+static_assert(ktl::pair<int, char>{7, 'a'}.first == 7);
+static_assert(ktl::pair<int, char>{7, 'a'}.second == 'a');
+static_assert(ktl::pair<int, char>{}.first == 0);
+static_assert(ktl::pair{1, 2} == ktl::pair{1, 2});
+static_assert(ktl::pair{1, 2} != ktl::pair{1, 3});
+static_assert([] {
     int x = 5;
-    ktl::pair<size_t, int&> r((size_t)7, x);
-    KTEST_EXPECT_EQUAL(r.first, (size_t)7);
-    r.second = 9;
-    KTEST_EXPECT_EQUAL(x, 9);
-}
+    ktl::pair<size_t, int&> ref(7u, x);
+    ref.second = 9;
+    return ref.first == 7 && x == 9;
+}());
 
 KTEST_CASE(ktl_pair_move) {
     ktl::pair<tracking_value, int> src{tracking_value{42}, 5};

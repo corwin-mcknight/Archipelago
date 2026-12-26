@@ -33,16 +33,6 @@ KTEST_CASE(ps2_keyboard_caps_lock_and_shift_compose) {
     EXPECT(decoder.feed(0x1e) == 'A');
 }
 
-KTEST_CASE(ps2_keyboard_decodes_extended_arrows_and_ignores_releases) {
-    ps2_keyboard_decoder decoder;
-    EXPECT(decoder.feed(0xe0) == ps2_keyboard_decoder::none);
-    EXPECT(decoder.feed(0x48) == ps2_keyboard_decoder::arrow_up);
-    EXPECT(decoder.feed(0xe0) == ps2_keyboard_decoder::none);
-    EXPECT(decoder.feed(0xc8) == ps2_keyboard_decoder::none);
-    EXPECT(decoder.feed(0xe0) == ps2_keyboard_decoder::none);
-    EXPECT(decoder.feed(0x50) == ps2_keyboard_decoder::arrow_down);
-}
-
 KTEST_CASE(ps2_keyboard_discards_pause_sequence) {
     ps2_keyboard_decoder decoder;
     constexpr uint8_t tail[] = {0x1d, 0x45, 0xe1, 0x9d, 0xc5};
@@ -57,9 +47,12 @@ KTEST_CASE(ps2_keyboard_extended_navigation_consumes_one_code) {
         uint8_t code;
         int expected;
     };
-    constexpr Key keys[] = {{0x47, decoder.home}, {0x4b, decoder.arrow_left}, {0x4d, decoder.arrow_right},
-                            {0x4f, decoder.end},  {0x53, decoder.delete_key}, {0x1c, '\n'},
-                            {0x30, decoder.none}};
+    constexpr Key keys[] = {
+        {0x47, decoder.home},       {0x48, decoder.arrow_up},   {0xc8, decoder.none},  // Up release
+        {0x50, decoder.arrow_down}, {0x4b, decoder.arrow_left}, {0x4d, decoder.arrow_right},
+        {0x4f, decoder.end},        {0x53, decoder.delete_key}, {0x1c, '\n'},
+        {0x30, decoder.none},
+    };
     for (const auto& key : keys) {
         EXPECT(decoder.feed(0xe0) == decoder.none);
         EXPECT(decoder.feed(key.code) == key.expected);

@@ -22,13 +22,6 @@ uint64_t as_ret(ktl::errc error) { return static_cast<uint64_t>(error); }
 
 }  // namespace
 
-KTEST_CASE(syscall_handle_info_packs_type_and_rights) {
-    HandleTable table;
-    KTEST_UNWRAP(id, table.emplace<TestObjA>(RIGHT_READ | RIGHT_SIGNAL));
-    uint64_t info = sys_object_info(table, pack(id));
-    KTEST_EXPECT_ALL((info & 0xFFFFFFFF) == TEST_TYPE_A, (info >> 32) == (RIGHT_READ | RIGHT_SIGNAL));
-}
-
 KTEST_CASE(syscall_handle_close_invalidates) {
     HandleTable table;
     KTEST_UNWRAP(id, table.emplace<TestObjA>(RIGHTS_ALL));
@@ -37,23 +30,20 @@ KTEST_CASE(syscall_handle_close_invalidates) {
     // Both a re-close and any later operation on the stale handle die in the table lookup.
     KTEST_EXPECT_TRUE(sys_handle_close(table, pack(id)) == as_ret(ktl::errc::handle_invalid));
     KTEST_EXPECT_TRUE(sys_object_info(table, pack(id)) == as_ret(ktl::errc::handle_invalid));
-}
 
-// A recycled slot must not revalidate a stale handle: the generation moved when the slot was
-// closed, and lookup checks it on every operation.
-KTEST_CASE(syscall_handle_stale_generation_rejected) {
-    HandleTable table;
-    KTEST_UNWRAP(old_id, table.emplace<TestObjA>(RIGHTS_ALL));
-    KTEST_EXPECT_TRUE(table.close(old_id).is_ok());
+    // Reusing a slot must not revalidate the stale handle.
     KTEST_UNWRAP(new_id, table.emplace<TestObjA>(RIGHTS_ALL));
-    KTEST_REQUIRE_TRUE(new_id.index == old_id.index);
-    KTEST_EXPECT_TRUE(sys_object_info(table, pack(old_id)) == as_ret(ktl::errc::handle_invalid));
+    KTEST_REQUIRE_TRUE(new_id.index == id.index);
+    KTEST_EXPECT_TRUE(sys_object_info(table, pack(id)) == as_ret(ktl::errc::handle_invalid));
     KTEST_EXPECT_FALSE(sys_object_info(table, pack(new_id)) == as_ret(ktl::errc::handle_invalid));
+    KTEST_EXPECT_TRUE(sys_object_info(table, 0xDEADBEEFCAFEF00Dull) == as_ret(ktl::errc::handle_invalid));
 }
 
 KTEST_CASE(syscall_handle_duplicate_requires_the_right) {
     HandleTable table;
-    KTEST_UNWRAP(bare, table.emplace<TestObjA>(RIGHT_READ));
+    KTEST_UNWRAP(bare, table.emplace<TestObjA>(RIGHT_READ | RIGHT_SIGNAL));
+    uint64_t original = sys_object_info(table, pack(bare));
+    KTEST_EXPECT_ALL((original & 0xFFFFFFFF) == TEST_TYPE_A, (original >> 32) == (RIGHT_READ | RIGHT_SIGNAL));
     KTEST_EXPECT_TRUE(sys_handle_duplicate(table, pack(bare), RIGHTS_ALL) == as_ret(ktl::errc::rights_violation));
 
     KTEST_UNWRAP(dupable, table.emplace<TestObjA>(RIGHT_READ | RIGHT_DUPLICATE));
@@ -62,13 +52,6 @@ KTEST_CASE(syscall_handle_duplicate_requires_the_right) {
     // The duplicate is a live handle carrying only the masked rights.
     uint64_t info = sys_object_info(table, dup);
     KTEST_EXPECT_ALL((info & 0xFFFFFFFF) == TEST_TYPE_A, (info >> 32) == RIGHT_READ, table.count() == 3);
-}
-
-KTEST_CASE(syscall_handle_rejects_garbage) {
-    HandleTable table;
-    KTEST_UNWRAP(id, table.emplace<TestObjA>(RIGHTS_ALL));
-    (void)id;
-    KTEST_EXPECT_TRUE(sys_object_info(table, 0xDEADBEEFCAFEF00Dull) == as_ret(ktl::errc::handle_invalid));
 }
 
 // The ABI promises the first handle created in a fresh table is first-generation slot 0 -- that

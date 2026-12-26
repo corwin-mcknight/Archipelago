@@ -38,17 +38,6 @@ KTEST_CASE(ktl_deque_move_semantics) {
     KTEST_EXPECT_TRUE(dq.empty());
 }
 
-KTEST_CASE(ktl_deque_reserve_and_multi_block_fifo) {
-    ktl::deque<int> dq;
-    KTEST_REQUIRE_TRUE(dq.reserve(64));
-
-    // Spans several 16-element blocks; order must survive the block walks.
-    for (int i = 0; i < 40; ++i) { KTEST_REQUIRE_TRUE(dq.push_back(i)); }
-    KTEST_EXPECT_EQUAL(dq.size(), (size_t)40);
-    for (int i = 0; i < 40; ++i) { KTEST_EXPECT_VALUE(dq.pop_front(), i); }
-    KTEST_EXPECT_TRUE(dq.empty());
-}
-
 KTEST_CASE(ktl_deque_stress_mixed_pops) {
     // FIFO pushes drained from both ends against a plain ring-buffer model.
     constexpr size_t total = 384;

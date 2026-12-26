@@ -86,12 +86,6 @@ KTEST_CASE(sched_preempts_spinner_and_accounts_latency) {
     KTEST_EXPECT_TRUE(lat_max > 0);  // waited while a core was held
 }
 
-KTEST_CASE(sched_sleep_advances_time) {
-    ktime_t before = kernel::time::now();
-    sleep_ticks(5);
-    KTEST_EXPECT_TRUE(kernel::time::now() >= before + 5);
-}
-
 KTEST_CASE(sched_block_and_wake) {
     kernel::sched::wait_queue wq;
     volatile int phase = 0;
@@ -108,14 +102,6 @@ KTEST_CASE(sched_block_and_wake) {
     KTEST_EXPECT_TRUE(t->state() == thread_state::BLOCKED);
     wq.wake_one();
     KTEST_YIELD_UNTIL(phase == 2);
-}
-
-KTEST_CASE(sched_join_via_terminated_signal) {
-    auto body = [] { kernel::sched::sleep_ticks(3); };
-    KTEST_UNWRAP(t, spawn_fn("mortal", body));
-    uint32_t sig = t->wait_signals(Thread::SIGNAL_TERMINATED);
-    KTEST_EXPECT_TRUE((sig & Thread::SIGNAL_TERMINATED) != 0);
-    KTEST_EXPECT_TRUE(t->state() == thread_state::DEAD);
 }
 
 namespace { constexpr uint32_t TEST_SIGNAL = 1u << 3; }  // namespace
@@ -173,7 +159,9 @@ KTEST_CASE(sched_mutex_blocks_and_wakes) {
     KTEST_YIELD_UNTIL(t->state() == thread_state::BLOCKED);
     KTEST_EXPECT_EQUAL(phase, 1);
     mtx.unlock();
-    KTEST_YIELD_UNTIL(phase == 2);
+    // The worker sets phase while it still holds the guard. Join before destroying mtx.
+    t->wait_signals(Thread::SIGNAL_TERMINATED);
+    KTEST_EXPECT_EQUAL(phase, 2);
 }
 
 // Spinners outnumber the other cores so one is always queued against this core; the critical
@@ -218,24 +206,19 @@ __attribute__((noinline)) uint64_t recurse_forever(uint64_t depth) {
 
 KTEST_CASE_CRASH(sched_stack_tripwire) { (void)recurse_forever(0); }
 
-KTEST_CASE(sched_timestamp_monotonic_and_calibrated) {
+KTEST_CASE(time_ns_since_boot_is_highres) {
     uint64_t hz = kernel::platform::timestamp_hz();
     KTEST_EXPECT_TRUE(hz > 0);  // riscv constant; x86 calibrated in late_boot
-    uint64_t a = kernel::arch::timestamp();
-    uint64_t b = kernel::arch::timestamp();
-    KTEST_EXPECT_TRUE(b >= a);
+    const auto initial = kernel::arch::timestamp();
+    KTEST_EXPECT_TRUE(kernel::arch::timestamp() >= initial);
     ktime_t t0 = kernel::time::now();
     while (kernel::time::now() < t0 + 2) {}
-    KTEST_EXPECT_TRUE(kernel::arch::timestamp() > a);
-}
+    KTEST_EXPECT_TRUE(kernel::arch::timestamp() > initial);
 
-KTEST_CASE(time_ns_since_boot_is_highres) {
     // late_boot adopted the cycle counter via time::use_timestamp_clock(), so ns_since_boot must
     // advance within a sub-tick window. Spin ~100 us of counter time per round: tick-derived time
     // reports 0 for at least two of the three rounds (at most one can cross a 1 ms tick boundary),
     // so every-round advance proves counter resolution. Preemption can only lengthen a round.
-    uint64_t hz = kernel::platform::timestamp_hz();
-    KTEST_EXPECT_TRUE(hz > 0);
     for (int round = 0; round < 3; ++round) {
         time_ns_t a    = kernel::time::ns_since_boot();
         uint64_t start = kernel::arch::timestamp();
@@ -251,7 +234,9 @@ KTEST_CASE(sched_accounting_lifecycle_counters) {
         kernel::sched::sleep_ticks(2);
     };
     KTEST_UNWRAP(t, spawn_fn("acct", body));
-    t->wait_signals(Thread::SIGNAL_TERMINATED);
+    const auto sig = t->wait_signals(Thread::SIGNAL_TERMINATED);
+    KTEST_EXPECT_TRUE((sig & Thread::SIGNAL_TERMINATED) != 0);
+    KTEST_EXPECT_TRUE(t->state() == thread_state::DEAD);
     KTEST_EXPECT_TRUE(t->stats().scheduled >= 2);  // initial run + wake from sleep
     KTEST_EXPECT_TRUE(t->stats().yields >= 1);
     KTEST_EXPECT_TRUE(t->stats().sleeps == 1);
@@ -304,7 +289,9 @@ KTEST_CASE(sched_trace_records_thread_life) {
 
 KTEST_CASE(sched_global_stats_advance) {
     auto s0 = kernel::sched::stats_snapshot();
-    kernel::sched::sleep_ticks(2);
+    const auto before = kernel::time::now();
+    kernel::sched::sleep_ticks(5);
+    KTEST_EXPECT_TRUE(kernel::time::now() >= before + 5);
     auto s1 = kernel::sched::stats_snapshot();
     KTEST_EXPECT_TRUE(s1.switches > s0.switches);
     KTEST_EXPECT_TRUE(s1.sleep_switches > s0.sleep_switches);

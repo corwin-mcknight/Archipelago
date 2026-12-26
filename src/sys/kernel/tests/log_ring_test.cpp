@@ -101,42 +101,30 @@ KTEST_CASE(log_ring_wrap_history_and_crash_scan) {
     for (int i = 1; i < n; i++) { KTEST_REQUIRE_TRUE(vals[i] > vals[i - 1]); }  // strictly increasing
     KTEST_EXPECT_EQUAL(vals[n - 1], 5);                                         // newest message retained
 
-    uint64_t sw;
-    int* pw       = ring.reserve(sw);  // WRITING, not published
-    *pw           = 99;
+    // crash_scan permanently claims the ring, so use a fresh one for the pre-wrap case.
+    auto check_crash_scan = [](log_ring<int, 4>& target, int expected_count, int expected_last) {
+        uint64_t seq;
+        int* pending = target.reserve(seq);
+        KTEST_REQUIRE_TRUE(pending != nullptr);
+        *pending = 99;  // WRITING, not published
 
-    int committed = 0;
-    int inprog    = 0;
-    int last      = -1;
-    ring.crash_scan([&](const int& v, bool in_progress) {
-        if (in_progress) {
-            inprog++;
-        } else {
-            committed++;
-            last = v;
-        }
-    });
-    KTEST_EXPECT_ALL(inprog == 1, committed >= 1, last == 5);
-}
-
-// The crash scan emits committed slots and flags in-progress ones.
-KTEST_CASE(log_ring_crash_scan_flags_in_progress) {
-    log_ring<int, 4> ring;
-    uint64_t s1;
-    put(ring, 7);
-    int* p1    = ring.reserve(s1);
-    *p1        = 8;  // WRITING, not published
-
-    int ready  = 0;
-    int inprog = 0;
-    ring.crash_scan([&](const int&, bool in_progress) {
-        if (in_progress) {
-            inprog++;
-        } else {
-            ready++;
-        }
-    });
-    KTEST_EXPECT_ALL(ready == 1, inprog == 1);
+        int committed = 0;
+        int inprog    = 0;
+        int last      = -1;
+        target.crash_scan([&](const int& v, bool in_progress) {
+            if (in_progress) {
+                inprog++;
+            } else {
+                committed++;
+                last = v;
+            }
+        });
+        KTEST_EXPECT_ALL(inprog == 1, committed == expected_count, last == expected_last);
+    };
+    check_crash_scan(ring, 3, 5);
+    log_ring<int, 4> fresh;
+    put(fresh, 7);
+    check_crash_scan(fresh, 1, 7);
 }
 
 // Flushed slots are RETAINED as history: a drained (all-FLUSHED) ring must still replay the last

@@ -94,6 +94,12 @@ The shell's `test` command discovers them at boot by walking the section between
 
 ### Hosted contract checks
 
+For a `constexpr` contract with fixed inputs, use `static_assert` in a hosted test translation unit.
+For example, `ktl_ranges_test.cpp` uses small `constexpr` functions to check iteration and write-through.
+These checks fail the host build and have no runtime test name. LLVM runtime coverage does not count
+constant evaluation. Keep runtime cases for behavior that depends on allocation, object lifetimes,
+hardware, or sanitizer instrumentation.
+
 `make host-test` runs the KTL runtime tests, including self-move assignment and the refcount overflow crash case.
 Run `tools/dev python3 tools/host-portability-check.py` to verify the exact overflow panic message and check the
 compile-fail fixture under `src/sys/kernel/tests/compile_fail/`. Clang verifies that lvalue bindings compile and
