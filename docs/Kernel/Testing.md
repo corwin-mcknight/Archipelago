@@ -17,13 +17,13 @@ List available tests:
 python3 tools/test-harness.py --list
 ```
 
-Artifacts land in `build/<arch>/test-artifacts/<test-name>/`:
+Artifacts land in `build/<arch>/test-artifacts/<module>/<test-name>/`:
 
 | File           | Contents                                             |
 | -------------- | ---------------------------------------------------- |
 | `console.log`  | Serial console output                                |
 | `events.jsonl` | Structured harness events (one JSON object per line) |
-| `harness.json` | Pass/fail metadata, timing, retries                  |
+| `harness.json` | Outcome and ordered attempt history                  |
 
 ## Writing Tests
 Tests live in `src/sys/kernel/tests/` (unit tests) or alongside the code they test (integration tests).
@@ -139,8 +139,8 @@ Both the hosted runner and the kernel shell JSON-escape assertion messages and f
 ### Harness Behavior
 - Boots QEMU with `-serial stdio`, waits for boot output to settle, then sends `harness enable`.
 - Waits for the `ready` event before sending commands.
-- Retries infrastructure failures up to 3 times with a full VM restart.
-- For integration tests, restarts QEMU before and after the test.
+- Boots a fresh VM for each test and retries infrastructure failures or timeouts up to three times by default.
+- Records each attempt’s number, outcome, and reason in `harness.json`. Console, event, and crash files describe the final attempt. The suite’s `summary.json` includes the attempt count and duration of the final test run.
 
 ### Harness Options
 | Flag | Default | Description |

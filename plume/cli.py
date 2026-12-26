@@ -13,6 +13,7 @@ import time
 from plume.config import Config, is_bare_config_name
 from plume.output import bold, green, red, yellow, cyan, dim, fmt_duration, fmt_reason, break_line
 from plume.repository import load_packages
+from plume.qemu import machine_args
 from plume.universe import resolve_build_order, filter_packages, expand_with_deps, reverse_deps
 from plume.builder import build_needed, build_log_path, orchestrate, sysroot_needs_compose
 from plume.image import assemble_image, assemble_sd
@@ -592,18 +593,9 @@ def cmd_run(args):
         print(f"{red('plume: error')}: UEFI firmware missing at {firmware}; {remedy}", file=sys.stderr)
         return 1
 
-    # The machine stanza lives in the test harness (single source);
-    # load it from there so the two launchers cannot drift.
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "test_harness", os.path.join(config.project_root, "tools", "test-harness.py"))
-    harness = importlib.util.module_from_spec(spec)
-    sys.modules["test_harness"] = harness  # dataclasses resolve fields via sys.modules
-    spec.loader.exec_module(harness)
-
     cmd = [qemu, "-serial", "stdio", "-no-reboot",
            "-m", str(args.memory or config.get("memory", 128))]
-    cmd += harness.machine_args(arch, iso, firmware)
+    cmd += machine_args(arch, iso, firmware)
     if args.no_display or firmware:
         # UEFI targets are serial-only; an empty QEMU window helps nobody.
         cmd += ["-display", "none"]

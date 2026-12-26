@@ -8,6 +8,7 @@ Result schema (per test): {id, tier, outcome, duration_ns, failures[], diagnosti
 """
 
 import json
+from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
 HARNESS_PREFIX = "@@HARNESS "
@@ -92,10 +93,17 @@ class Aggregator:
                 r.outcome = "fail"
                 r.failures.append("no test_end (test crashed or hung)")
 
-    def counts(self):
-        passed = sum(1 for r in self.results if r.outcome == "pass")
-        failed = sum(1 for r in self.results if r.outcome == "fail")
-        return len(self.results), passed, failed
+
+def write_summary(path, tier, results, **metadata):
+    """Emit the same JSON and JUnit result set for either transport."""
+    path = Path(path)
+    passed = sum(r.outcome == "pass" for r in results)
+    failed = len(results) - passed
+    summary = dict(tier=tier, total=len(results), passed=passed, failed=failed,
+                   **metadata, results=[r.to_dict() for r in results])
+    path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    write_junit(summary["results"], path.with_name("junit.xml"), tier)
+    return passed, failed
 
 
 def write_junit(result_dicts, path, suite_name):

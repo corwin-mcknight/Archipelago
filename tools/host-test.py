@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness_protocol import Aggregator, parse_line, write_junit
+from harness_protocol import Aggregator, parse_line, write_summary
 
 RUNNER = os.path.join("build", "tools", "kernel-testrunner", "host-test-runner")
 ARTIFACTS = os.path.join("build", "host-test-artifacts")
@@ -59,19 +59,8 @@ def main(argv):
     proc.wait()
 
     agg.finalize()
-    total, passed, failed = agg.counts()
-
-    harness = {
-        "tier": "host",
-        "total": total,
-        "passed": passed,
-        "failed": failed,
-        "runner_returncode": proc.returncode,
-        "results": [r.to_dict() for r in agg.results],
-    }
-    with open(os.path.join(ARTIFACTS, "harness.json"), "w") as f:
-        json.dump(harness, f, indent=2)
-    write_junit(harness["results"], os.path.join(ARTIFACTS, "junit.xml"), "host")
+    passed, failed = write_summary(os.path.join(ARTIFACTS, "harness.json"), "host", agg.results,
+                                   runner_returncode=proc.returncode)
 
     for r in agg.results:
         if r.outcome != "pass":
@@ -79,7 +68,7 @@ def main(argv):
             for msg in r.failures:
                 print(f"        {msg}")
 
-    print(f"\nhost tier: {passed}/{total} passed, {failed} failed")
+    print(f"\nhost tier: {passed}/{len(agg.results)} passed, {failed} failed")
     print(f"artifacts: {ARTIFACTS}/")
     # The runner crashing (nonzero rc with no failures parsed) is itself a failure.
     return 0 if (failed == 0 and proc.returncode == 0) else 1

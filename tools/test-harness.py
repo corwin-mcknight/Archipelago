@@ -18,7 +18,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+tools_dir = Path(__file__).resolve().parent
+sys.path[:0] = [str(tools_dir), str(tools_dir.parent)]
+from plume.qemu import machine_args
 import harness_protocol  # noqa: E402 -- shared @@HARNESS result schema (one schema across both tiers)
 
 
@@ -38,6 +40,10 @@ class Event:
     payload: Optional[Dict[str, Any]]
     raw: str
 
+    @property
+    def ready(self):
+        return self.kind == "harness" and (self.payload or {}).get("event") in ("waiting", "ready")
+
 
 @dataclass
 class Crash:
@@ -54,28 +60,29 @@ class Crash:
     frames: List[Dict[str, Any]] = field(default_factory=list)
     stack: Optional[Dict[str, Any]] = None
     log: List[Dict[str, Any]] = field(default_factory=list)
-    raw_lines: List[str] = field(default_factory=list)
-
-
-@dataclass
-class AttemptLog:
-    attempt: int
-    outcome: str  # pass, fail, error, timeout, infra
-    reason: Optional[str]
-    events: List[Event] = field(default_factory=list)
-    lines: List[str] = field(default_factory=list)
-    crash: Optional[Crash] = None
-    duration_ns: Optional[int] = None
 
 
 @dataclass
 class TestResult:
     name: str
     outcome: str
+    reason: Optional[str] = None
     module: Optional[str] = None
     expects_crash: bool = False
-    attempts: List[AttemptLog] = field(default_factory=list)
+    events: List[Event] = field(default_factory=list)
+    lines: List[str] = field(default_factory=list)
+    crash: Optional[Crash] = None
     duration_ns: Optional[int] = None
+    attempts: list[dict] = field(default_factory=list)
+
+
+def error_messages(events):
+    for event in events:
+        payload = event.payload or {}
+        if payload.get("event") == "error":
+            message = payload.get("message") or payload.get("reason")
+            if message:
+                yield message
 
 
 @dataclass
@@ -83,7 +90,6 @@ class TestDescriptor:
     name: str
     module: Optional[str] = None
     expects_crash: bool = False
-    metadata: Dict[str, Any] = field(default_factory=dict)
 
 
 class HarnessError(Exception):
@@ -97,28 +103,17 @@ class HarnessProcessExit(HarnessError):
 
 
 class KernelHarness:
-    def __init__(
-        self,
-        qemu: str,
-        iso: Path,
-        memory: int,
-        boot_timeout: float,
-        extra_args: Optional[Sequence[str]] = None,
-        verbose: bool = False,
-        arch: str = "x86_64",
-        firmware: Optional[Path] = None,
-    ) -> None:
-        self.qemu = qemu
-        self.iso = iso
-        self.memory = memory
-        self.boot_timeout = boot_timeout
-        self.extra_args = list(extra_args or [])
-        self.verbose = verbose
-        self.arch = arch
-        self.firmware = firmware
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.arch = args.arch
+        self.qemu = args.qemu or f"qemu-system-{args.arch}"
+        self.iso = args.iso
+        self.memory = args.memory or (256 if args.arch == "riscv64" else 64)
+        self.boot_timeout = args.boot_timeout or (60.0 if args.arch == "riscv64" else 30.0)
+        self.extra_args = args.qemu_arg
+        self.verbose = args.verbose
+        self.firmware = args.firmware
 
         self.proc: Optional[subprocess.Popen[str]] = None
-        self._reader_thread: Optional[threading.Thread] = None
         self._lines: Optional[queue.Queue[Optional[str]]] = None
         self._ready = False
         self._protocol_enabled = False
@@ -136,7 +131,10 @@ class KernelHarness:
             "-serial", "stdio", "-display", "none", "-no-reboot",
             "-m", str(self.memory),
         ]
-        args.extend(machine_args(self.arch, self.iso, self.firmware, exit_device=True))
+        try:
+            args.extend(machine_args(self.arch, self.iso, self.firmware, exit_device=True))
+        except ValueError as exc:
+            raise HarnessError(str(exc)) from exc
         args.extend(self.extra_args)
         if self.verbose:
             print(f"[harness] launching: {' '.join(args)}")
@@ -149,8 +147,7 @@ class KernelHarness:
         self._protocol_enabled = False
         self._exit_code = None
         self.console_chunks = []
-        self._reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
-        self._reader_thread.start()
+        threading.Thread(target=self._reader_loop, daemon=True).start()
         self.wait_for_prompt(self.boot_timeout)
 
     def stop(self) -> None:
@@ -259,14 +256,14 @@ class KernelHarness:
             try:
                 line = self._next_line(inner_deadline)
                 seen_output = True
+            except HarnessProcessExit:
+                raise
             except HarnessError:
                 if seen_output:
                     break
                 raise HarnessError("timed out waiting for shell prompt")
-            except HarnessProcessExit:
-                raise
             event = self._parse_line(line)
-            if event.kind == "harness" and event.payload and event.payload.get("event") in ("waiting", "ready"):
+            if event.ready:
                 self._ready = True
                 self._protocol_enabled = True
                 return
@@ -307,7 +304,7 @@ class KernelHarness:
     def _wait_for_ready(self, deadline: float) -> None:
         while True:
             event = self._next_event(deadline)
-            if event.kind == "harness" and event.payload and event.payload.get("event") in ("waiting", "ready"):
+            if event.ready:
                 self._ready = True
                 return
 
@@ -330,13 +327,13 @@ class KernelHarness:
         while True:
             try:
                 event = self._next_event(deadline)
-            except HarnessProcessExit as exc:
+            except HarnessProcessExit:
                 # Return what we have; caller interprets the exit.
                 return events, raw_lines
             raw_lines.append(event.raw)
             if event.kind == "log":
                 continue
-            if event.kind == "harness" and event.payload and event.payload.get("event") in ("waiting", "ready"):
+            if event.ready:
                 self._ready = True
                 return events, raw_lines
             events.append(event)
@@ -355,7 +352,6 @@ class KernelHarness:
                 name=payload.get("name", ""),
                 module=payload.get("module"),
                 expects_crash=bool(payload.get("expects_crash")),
-                metadata=payload,
             )
 
         for event in events:
@@ -372,63 +368,18 @@ class KernelHarness:
                 raise HarnessError(event.payload.get("message", "error during LIST"))
         return descriptors
 
-    def run_test(
-        self,
-        test_name: str,
-        timeout: float,
-        expects_crash: bool = False,
-        module: Optional[str] = None,
-    ) -> TestResult:
-        attempt = self._run_single_attempt(test_name, timeout)
-        if expects_crash:
-            attempt = _invert_for_expected_crash(attempt)
-        return TestResult(
-            name=test_name,
-            outcome=attempt.outcome,
-            module=module,
-            expects_crash=expects_crash,
-            attempts=[attempt],
-            duration_ns=attempt.duration_ns,
-        )
-
-    def _run_single_attempt(self, test_name: str, timeout: float, attempt_idx: int = 1) -> AttemptLog:
-        try:
-            self.wait_for_prompt(timeout)
-        except HarnessError as exc:
-            return AttemptLog(attempt=attempt_idx, outcome="infra", reason=str(exc))
-
-        self.send_command(f"test run {test_name}")
-        try:
-            events, raw_lines = self.gather_until_waiting(timeout)
-        except HarnessError as exc:
-            return AttemptLog(attempt=attempt_idx, outcome="infra", reason=str(exc))
-
-        outcome, reason, filtered = self._interpret_test_events(events)
-        crash = self._aggregate_crash(events)
-
-        # If kernel exited (gather returned early without "waiting"), check exit code
+    def run_test(self, name: str, timeout: float) -> TestResult:
+        self.send_command(f"test run {name}")
+        events, lines = self.gather_until_waiting(timeout)
+        outcome, reason = self._interpret_test_events(events)
         if not self._ready:
             exit_outcome, exit_reason = self._summarise_exit(self._exit_code)
-            # Use whichever outcome is more severe
-            if _OUTCOME_PRIORITY.get(exit_outcome, 0) > _OUTCOME_PRIORITY.get(outcome, 0):
+            if _OUTCOME_PRIORITY[exit_outcome] > _OUTCOME_PRIORITY[outcome]:
                 outcome, reason = exit_outcome, exit_reason
-            # Error messages from events override generic exit reasons
-            error_msgs = [
-                (e.payload.get("message") or e.payload.get("reason"))
-                for e in events if e.payload and e.payload.get("event") == "error"
-            ]
-            error_msgs = [m for m in error_msgs if m]
-            if error_msgs and outcome in ("pass", "infra"):
-                outcome, reason = "fail", error_msgs[0]
-            elif not events and outcome == "pass":
-                outcome = "infra"
-                reason = reason or "kernel exited without emitting events"
-
-        return AttemptLog(
-            attempt=attempt_idx, outcome=outcome, reason=reason,
-            events=filtered, lines=raw_lines,
-            crash=crash, duration_ns=self._extract_duration(events),
-        )
+            if outcome in ("pass", "infra") and (message := next(error_messages(events), None)):
+                outcome, reason = "fail", message
+        return TestResult(name, outcome, reason, events=events, lines=lines,
+                          crash=self._aggregate_crash(events), duration_ns=self._extract_duration(events))
 
     def _summarise_exit(self, exit_code: Optional[int]) -> tuple[str, str]:
         if exit_code is None:
@@ -464,14 +415,12 @@ class KernelHarness:
         return None
 
     @staticmethod
-    def _interpret_test_events(events: list[Event]) -> tuple[str, Optional[str], List[Event]]:
+    def _interpret_test_events(events: list[Event]) -> tuple[str, Optional[str]]:
         outcome, reason = "infra", None
-        filtered: List[Event] = []
         started = ended = error_seen = crash_seen = False
         error_reason: Optional[str] = None
 
         for event in events:
-            filtered.append(event)
             payload = event.payload or {}
             if event.kind not in ("harness", "test"):
                 continue
@@ -509,7 +458,7 @@ class KernelHarness:
                 reason = reason or error_reason or "error event emitted"
         if outcome not in ("pass", "fail", "error", "skipped", "timeout"):
             outcome = "infra"
-        return outcome, reason, filtered
+        return outcome, reason
 
     @staticmethod
     def _aggregate_crash(events: list[Event]) -> Optional[Crash]:
@@ -545,30 +494,7 @@ class KernelHarness:
                 crash.log.append({k: v for k, v in payload.items() if k != "section"})
             elif section == "end":
                 in_crash = False
-            if crash is not None:
-                crash.raw_lines.append(event.raw)
         return crash
-
-
-# ----------------------------------------------------------------------
-# Outcome inversion for expects_crash tests
-# ----------------------------------------------------------------------
-def _invert_for_expected_crash(attempt: AttemptLog) -> AttemptLog:
-    """For tests marked KTEST_FLAG_EXPECTS_CRASH, a crash is the desired outcome.
-
-    Inverts pass/fail accordingly: crash -> pass, clean exit -> fail.
-    Infra/timeout still surface as their original outcome (the harness itself
-    misbehaved; that's not the test's fault).
-    """
-    if attempt.crash is not None:
-        # Crash captured -- this is what the test wanted.
-        attempt.outcome = "pass"
-        attempt.reason = f"expected crash captured ({attempt.crash.trigger})"
-    elif attempt.outcome == "pass":
-        # Test ran to completion without crashing -- the test failed to crash.
-        attempt.outcome = "fail"
-        attempt.reason = "expected crash, but test completed normally"
-    return attempt
 
 
 # ----------------------------------------------------------------------
@@ -640,23 +566,19 @@ def write_artifacts(base_dir: Optional[Path], result: TestResult) -> None:
     case_dir = artifact_root / result.name
     case_dir.mkdir(parents=True, exist_ok=True)
 
-    final = result.attempts[-1]
-    (case_dir / "console.log").write_text("\n".join(final.lines) + "\n" if final.lines else "", encoding="utf-8")
+    (case_dir / "console.log").write_text("\n".join(result.lines) + "\n" if result.lines else "", encoding="utf-8")
     (case_dir / "events.jsonl").write_text(
-        "".join(json.dumps(e.payload) + "\n" for e in final.events if e.payload is not None),
+        "".join(json.dumps(e.payload) + "\n" for e in result.events if e.payload is not None),
         encoding="utf-8",
     )
     meta = {
         "test": result.name, "outcome": result.outcome, "module": result.module,
-        "attempts": [
-            {"attempt": a.attempt, "outcome": a.outcome, "reason": a.reason}
-            for a in result.attempts
-        ],
-        "crash": _crash_summary(final.crash) if final.crash else None,
+        "attempts": result.attempts,
+        "crash": _crash_summary(result.crash) if result.crash else None,
     }
     (case_dir / "harness.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-    if final.crash is not None:
-        _write_crash_artifacts(case_dir, final.crash)
+    if result.crash is not None:
+        _write_crash_artifacts(case_dir, result.crash)
 
 
 def _crash_summary(crash: Crash) -> Dict[str, Any]:
@@ -669,13 +591,7 @@ def _crash_summary(crash: Crash) -> Dict[str, Any]:
 
 
 def _write_crash_artifacts(case_dir: Path, crash: Crash) -> None:
-    payload = {
-        "trigger": crash.trigger, "vec": crash.vec, "err": crash.err,
-        "test": crash.test, "message": crash.message, "file": crash.file, "line": crash.line,
-        "ts": crash.ts, "cpu": crash.cpu,
-        "registers": crash.registers, "frames": crash.frames,
-        "stack": crash.stack, "log": crash.log,
-    }
+    payload = vars(crash)
     (case_dir / "crash.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
     text_lines = ["*** KERNEL CRASH ***"]
@@ -728,18 +644,9 @@ def _to_protocol_result(result: TestResult) -> harness_protocol.TestResult:
     pr = harness_protocol.TestResult(result.name, "qemu")
     pr.outcome = "pass" if result.outcome in ("pass", "skipped") else "fail"
     pr.duration_ns = result.duration_ns
-    final = result.attempts[-1] if result.attempts else None
-    failures: List[str] = []
-    if final:
-        for event in final.events:
-            payload = event.payload or {}
-            if payload.get("event") == "error":
-                msg = payload.get("message") or payload.get("reason")
-                if msg:
-                    failures.append(msg)
-        if not failures and pr.outcome == "fail" and final.reason:
-            failures.append(final.reason)
-    pr.failures = failures
+    pr.failures = list(error_messages(result.events))
+    if not pr.failures and pr.outcome == "fail" and result.reason:
+        pr.failures.append(result.reason)
     # The QEMU tier carries a richer outcome and crash data than the common schema; keep them as diagnostics.
     pr.diagnostics = {
         "detailed_outcome": result.outcome,
@@ -747,108 +654,45 @@ def _to_protocol_result(result: TestResult) -> harness_protocol.TestResult:
         "attempts": len(result.attempts),
         "expects_crash": result.expects_crash,
     }
-    if final and final.crash is not None:
-        pr.diagnostics["crash"] = _crash_summary(final.crash)
+    if result.crash is not None:
+        pr.diagnostics["crash"] = _crash_summary(result.crash)
     return pr
-
-
-def write_summary(base_dir: Optional[Path], proto_results: List[harness_protocol.TestResult]) -> None:
-    """Top-level summary.json in the shared schema -- mirrors the host tier's harness.json."""
-    if base_dir is None:
-        return
-    passed = sum(1 for r in proto_results if r.outcome == "pass")
-    summary = {
-        "tier": "qemu", "total": len(proto_results), "passed": passed,
-        "failed": len(proto_results) - passed,
-        "results": [r.to_dict() for r in proto_results],
-    }
-    (base_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    harness_protocol.write_junit(summary["results"], str(base_dir / "junit.xml"), "qemu")
-
-
-def machine_args(arch, iso, firmware=None, exit_device: bool = False) -> List[str]:
-    """QEMU machine/media stanza per architecture; the single source, reused
-    by plume's cmd_run so the two launchers cannot drift.
-
-    riscv64 boots UEFI on virt: EDK2 code flash is read-only and the vars
-    flash is snapshotted so parallel workers never contend on writes. The ISO
-    must be a real SCSI CD-ROM -- a virtio-blk disk (what --cdrom degrades to
-    on virt) never gets its El Torito boot image parsed. The guest-exit
-    channel is virt's built-in sifive_test finisher, so no exit device is
-    attached.
-    """
-    if arch == "riscv64":
-        if not firmware:
-            raise HarnessError("riscv64 requires --firmware (EDK2 RISCV_VIRT_CODE.fd)")
-        vars_fd = str(firmware).replace("_CODE.fd", "_VARS.fd")
-        return [
-            # Archipelago uses the device tree. QEMU 8.2's ACPI RHCT lacks
-            # MMU nodes required by Limine, despite its valid DT MMU metadata.
-            "-M", "virt,acpi=off", "-smp", "4",
-            "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={firmware}",
-            "-drive", f"if=pflash,unit=1,format=raw,snapshot=on,file={vars_fd}",
-            "-device", "virtio-scsi-pci,id=scsi0",
-            "-drive", f"file={iso},format=raw,if=none,id=cd0,media=cdrom,read-only=on",
-            "-device", "scsi-cd,drive=cd0,bus=scsi0.0",
-        ]
-
-    args = ["-smp", "6", "--cdrom", str(iso)]
-    if exit_device:
-        args.extend(["-device", "isa-debug-exit,iobase=0x604,iosize=0x02"])
-    return args
 
 
 # ----------------------------------------------------------------------
 # Sharded, reboot-per-test execution (brute isolation)
 # ----------------------------------------------------------------------
-def _make_harness(args: argparse.Namespace) -> KernelHarness:
-    memory = args.memory or (256 if args.arch == "riscv64" else 64)
-    boot_timeout = args.boot_timeout or (60.0 if args.arch == "riscv64" else 30.0)
-    qemu = args.qemu or f"qemu-system-{args.arch}"
-    return KernelHarness(
-        qemu=qemu, iso=args.iso, memory=memory,
-        boot_timeout=boot_timeout, extra_args=args.qemu_arg,
-        verbose=args.verbose,
-        arch=args.arch, firmware=args.firmware,
-    )
-
-
-def _infra_result(name: str, desc: Optional[TestDescriptor], reason: str) -> TestResult:
-    return TestResult(
-        name=name, outcome="infra",
-        module=desc.module if desc else None,
-        expects_crash=desc.expects_crash if desc else False,
-        attempts=[AttemptLog(attempt=1, outcome="infra", reason=reason)],
-    )
-
-
 def _run_one_isolated(
     harness: KernelHarness, name: str, desc: Optional[TestDescriptor],
     args: argparse.Namespace, artifact_dir: Optional[Path],
 ) -> TestResult:
-    """Brute isolation: boot a fresh kernel and run exactly one test. The whole boot+run is retried as
-    a unit on a flaky boot or serial hiccup -- a decisive pass/fail/error outcome is never retried.
-    This keeps a transient infrastructure failure (e.g. a slow boot under heavy parallelism) scoped to
-    one test instead of letting it cascade."""
-    result: Optional[TestResult] = None
-    for _ in range(1 + max(0, args.retries)):
+    """Retry infrastructure failures with a fresh boot. Only retain the final console and crash."""
+    desc = desc or TestDescriptor(name)
+    attempts = []
+    for attempt in range(1, max(0, args.retries) + 2):
         try:
             harness.restart()
-        except (HarnessError, HarnessProcessExit) as exc:
-            result = _infra_result(name, desc, f"boot failed: {exc}")
-            time.sleep(0.5)  # let transient spawn/resource contention clear before a fresh boot
-            continue
-        # The restart above is the clean boot, so run_test does a single attempt without restarting.
-        result = harness.run_test(
-            name, timeout=args.test_timeout,
-            expects_crash=desc.expects_crash if desc else False,
-            module=desc.module if desc else None,
-        )
+        except HarnessError as exc:
+            result = TestResult(name, "infra", f"boot failed: {exc}")
+            time.sleep(0.5)
+        else:
+            try:
+                result = harness.run_test(name, timeout=args.test_timeout)
+            except HarnessError as exc:
+                result = TestResult(name, "infra", str(exc))
+            if desc.expects_crash:
+                if result.crash is not None:
+                    result.outcome, result.reason = "pass", f"expected crash captured ({result.crash.trigger})"
+                elif result.outcome == "pass":
+                    result.outcome, result.reason = "fail", "expected crash, but test completed normally"
+        attempts.append(dict(attempt=attempt, outcome=result.outcome, reason=result.reason))
         if result.outcome not in ("infra", "timeout"):
             break
-    assert result is not None
-    if result.attempts and result.attempts[-1].crash is not None:
-        symbolicate_crash(result.attempts[-1].crash, args.kernel_elf)
+    result.module = desc.module
+    result.expects_crash = desc.expects_crash
+    result.attempts = attempts
+    if result.crash is not None:
+        symbolicate_crash(result.crash, args.kernel_elf)
     write_artifacts(artifact_dir, result)
     return result
 
@@ -866,7 +710,7 @@ def run_sharded(
     lock = threading.Lock()
 
     def worker() -> None:
-        harness = _make_harness(args)
+        harness = KernelHarness(args)
         try:
             while True:
                 try:
@@ -874,11 +718,7 @@ def run_sharded(
                 except queue.Empty:
                     break
                 desc = descriptor_map.get(name)
-                try:
-                    result = _run_one_isolated(harness, name, desc, args, artifact_dir)
-                except (HarnessError, HarnessProcessExit) as exc:
-                    result = _infra_result(name, desc, str(exc))
-                    write_artifacts(artifact_dir, result)
+                result = _run_one_isolated(harness, name, desc, args, artifact_dir)
                 with lock:
                     results[name] = result
         finally:
@@ -891,7 +731,7 @@ def run_sharded(
             time.sleep(0.15)  # stagger the initial QEMU spawns to avoid a thundering-herd boot
     for th in threads:
         th.join()
-    return [results[name] for name in tests if name in results]
+    return [results[name] for name in tests]
 
 
 # ----------------------------------------------------------------------
@@ -947,11 +787,11 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 def _discover(args: argparse.Namespace) -> List[TestDescriptor]:
     """Boot once to enumerate the registered tests, then shut that kernel down."""
-    harness = _make_harness(args)
+    harness = KernelHarness(args)
     try:
         harness.start()
         return harness.list_tests(args.command_timeout)
-    except (HarnessError, HarnessProcessExit):
+    except HarnessError:
         if not args.no_artifacts:
             discovery = args.artifacts / "discovery"
             discovery.mkdir(parents=True, exist_ok=True)
@@ -977,7 +817,7 @@ def main(argv: Sequence[str]) -> int:
 
     try:
         descriptors = _discover(args)
-    except (HarnessError, HarnessProcessExit) as exc:
+    except HarnessError as exc:
         print(f"[harness] error during discovery: {exc}", file=sys.stderr)
         return 1
     descriptor_map = {d.name: d for d in descriptors}
@@ -1009,39 +849,21 @@ def main(argv: Sequence[str]) -> int:
         print("[harness] interrupted", file=sys.stderr)
         return 130
 
-    write_summary(artifact_dir, [_to_protocol_result(r) for r in results])
-
-    failure_summaries: List[str] = []
-    passed_count = failed_count = 0
-    for result in results:
-        if result.outcome in ("pass", "skipped"):
-            passed_count += 1
+    reports = [_to_protocol_result(r) for r in results]
+    if artifact_dir:
+        harness_protocol.write_summary(artifact_dir / "summary.json", "qemu", reports)
+    failed = 0
+    for r in reports:
+        if r.outcome == "pass":
             continue
-        failed_count += 1
-        attempt = result.attempts[-1] if result.attempts else None
-        prefix = {"fail": "FAIL", "error": "ERROR", "timeout": "TIMEOUT", "infra": "INFRA"}.get(
-            result.outcome, result.outcome.upper()
-        )
-        summary = f"{prefix}: {result.name} (attempts: {len(result.attempts)})"
-        error_msgs: List[str] = []
-        if attempt:
-            error_msgs = [
-                (e.payload.get("message") or e.payload.get("reason"))
-                for e in attempt.events if (e.payload or {}).get("event") == "error"
-            ]
-            error_msgs = [m for m in error_msgs if m]
-            if not error_msgs and attempt.reason:
-                error_msgs.append(attempt.reason)
-        if error_msgs:
-            summary += "\n" + "\n".join(f"    - {msg}" for msg in error_msgs)
-        failure_summaries.append(summary)
-
-    for s in failure_summaries:
-        print(s)
-    if not failure_summaries:
+        failed += 1
+        print(f"{r.diagnostics['detailed_outcome'].upper()}: {r.name} (attempts: {r.diagnostics['attempts']})")
+        for message in r.failures:
+            print(f"    - {message}")
+    if not failed:
         print("No test failures.")
-    print(f"Summary: {passed_count} passed, {failed_count} failed")
-    return 1 if failed_count > 0 else 0
+    print(f"Summary: {len(results) - failed} passed, {failed} failed")
+    return int(bool(failed))
 
 
 if __name__ == "__main__":
