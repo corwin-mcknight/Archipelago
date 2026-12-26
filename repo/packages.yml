@@ -82,6 +82,15 @@ sys/elf_loader:
     - "lib/crt"
     - "lib/elf"
 
+sys/shell:
+  description: "Userspace shell loaded through the file service"
+  supports_live_sources: true
+  live_source_path: "sys/shell"
+  dependencies:
+    - "sys/kernel-headers"
+    - "lib/crt"
+    - "srv/files"
+
 sys/selftest:
   description: "The user-mode self-check payload"
   supports_live_sources: true

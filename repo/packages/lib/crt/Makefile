@@ -25,3 +25,4 @@ pkg_install:
 	cp $(LIVE_SOURCES)/arch.mk $(D)/usr/lib/arch.mk
 	cp $(LIVE_SOURCES)/include/sys.h $(D)/usr/include/sys.h
 	cp $(LIVE_SOURCES)/include/snapshot.h $(D)/usr/include/snapshot.h
+	cp $(LIVE_SOURCES)/include/streams.h $(D)/usr/include/streams.h

@@ -3,10 +3,66 @@
 #if CONFIG_KERNEL_SHELL
 
 #include <kernel/boot.h>
+#include <kernel/input.h>
+#include <kernel/log.h>
+#include <kernel/sched/scheduler.h>
+#include <kernel/sched/user_task.h>
 
 #include <ktl/string_view>
 
 namespace {
+
+// Read one bounded chunk from each stream per pass, including any buffered
+// bytes left when the writer exits. Never hold the console lock over a socket operation.
+bool drain(ktl::ref<kernel::obj::Socket>& stream) {
+    if (!stream) { return false; }
+    char bytes[128];
+    auto result = stream->read(bytes, sizeof(bytes));
+    if (result.is_err()) {
+        if (result.unwrap_err() == ktl::errc::peer_closed) { stream.reset(); }
+        return false;
+    }
+    auto line = kernel::g_console.lock_line();
+    kernel::g_console.write(ktl::string_view(bytes, result.unwrap()));
+    return true;
+}
+
+void relay(kernel::sched::ConsoleStreams& streams) {
+    using kernel::obj::Socket;
+    // This runs on the kernel shell thread itself, so there is only one
+    // keyboard/UART reader. Its sole writer owns all free space in stdin.
+    while (streams.output || streams.error) {
+        const bool diagnostic = drain(streams.error);
+        const bool output     = drain(streams.output);
+        if (!streams.output && !streams.error) { break; }
+        for (size_t i = 0; i < 64 && (streams.input->signals() & Socket::SIGNAL_WRITABLE); ++i) {
+            const int next = kernel::input::try_read_char();
+            if (next < 0) { break; }
+            const char c = static_cast<char>(next);
+            if (streams.input->write(&c, 1).is_err()) { break; }
+        }
+        if (!diagnostic && !output) { kernel::sched::sleep_ticks(1); }
+    }
+}
+
+void shell_handler(int argc, const ktl::string_view[], kernel::shell::ShellOutput& output) {
+    if (argc != 1 || output.protocol_mode()) {
+        output.print("usage: shell (at a fresh interactive kernel prompt)\n");
+        return;
+    }
+    kernel::sched::ConsoleStreams streams;
+    const bool previous = g_log.set_console_quiet(true);
+    const bool started  = kernel::boot::continue_boot(&streams);
+    if (started && streams.input) { relay(streams); }
+    g_log.set_console_quiet(previous);
+    if (!started) {
+        output.print("shell: boot already continued. Restart the guest to open a new session.\n");
+    } else if (!streams.input) {
+        output.print("shell: boot failed. See log show.\n");
+    } else {
+        output.print("shell: session ended. Returning to the kernel.\n");
+    }
+}
 
 void boot_handler(int argc, const ktl::string_view argv[], kernel::shell::ShellOutput& output) {
     if (argc < 2) {
@@ -31,6 +87,7 @@ void boot_handler(int argc, const ktl::string_view argv[], kernel::shell::ShellO
 
 }  // namespace
 
+KSHELL_COMMAND(userspace, "shell", "Start the userspace shell (once per boot)", shell_handler);
 KSHELL_COMMAND(boot, "boot", "Boot flow control", boot_handler);
 
 #endif  // CONFIG_KERNEL_SHELL

@@ -168,7 +168,7 @@ ktl::result<kernel::obj::HandleId> start_user_thread(ktl::ref<Task> task, uintpt
     return ktl::result<HandleId>::ok(handle.unwrap());
 }
 
-ktl::result<void> endow_initrd(const ktl::ref<Task>& task) {
+ktl::result<void> endow_initrd(const ktl::ref<Task>& task, ConsoleStreams* console) {
     using namespace kernel::obj;
     const auto* module    = kernel::boot::find_module("initrd");
     constexpr size_t PAGE = KERNEL_MINIMUM_PAGE_SIZE;
@@ -192,11 +192,27 @@ ktl::result<void> endow_initrd(const ktl::ref<Task>& task) {
     __builtin_memcpy(mail.data() + sizeof(header), &payload, sizeof(payload));
     if (!escrow_into(mail, image, RIGHT_READ)) { return ktl::err(ktl::errc::oom); }
 
-    // Bootstrap self-handles plus this one blob fit independently of archive member count.
+    ConsoleStreams local;
+    if (console) {
+        auto attach = [&](ktl::ref<Socket>& end, Rights access) {
+            auto created_pair = Socket::create();
+            if (created_pair.is_err()) { return false; }
+            auto pair = created_pair.unwrap();
+            end       = ktl::move(pair.first);
+            return escrow_into(mail, ktl::move(pair.second), access | RIGHT_WAIT);
+        };
+        if (!attach(local.input, RIGHT_READ) || !attach(local.output, RIGHT_WRITE) ||
+            !attach(local.error, RIGHT_WRITE)) {
+            return ktl::err(ktl::errc::oom);
+        }
+    }
+
     // Hold a local endpoint ref: the enqueued coordinator can die and clear Task::mailbox.
     auto mailbox = task->mailbox();
     if (!mailbox) { return ktl::err(ktl::errc::peer_closed); }
-    return mailbox->write(ktl::move(mail));
+    auto sent = mailbox->write(ktl::move(mail));
+    if (sent.is_ok() && console) { *console = ktl::move(local); }
+    return sent;
 }
 
 ktl::result<void> task_kill(const ktl::ref<Task>& task) {

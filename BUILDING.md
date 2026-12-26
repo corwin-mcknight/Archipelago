@@ -144,6 +144,24 @@ Packages gated to one architecture declare `arches:` in `repo/packages.yml` and 
 `make shell` boots the built ISO headless with the serial console on stdio. `make run` opens the x86_64 display window; native macOS QEMU provides a Cocoa display. `make debug` starts QEMU paused with its GDB stub on `127.0.0.1:1234`. These are interactive commands for an attended terminal; unattended checks use `make test` or `make uboot-test`. See [Development](docs/Development.md#debugging) for symbols, source breakpoints, and debugger attachment.
 All three build first and launch QEMU for the active target -- on riscv64 that includes the EDK2 firmware and SCSI CD-ROM plumbing automatically.
 
+#### Using the userspace shell
+
+Run **`make shell ARCH=x86_64`** or **`make shell ARCH=riscv64`**. At the fresh kernel prompt (`%`), type **`shell`** and press Enter. Wait for **`archipelago>`**, then try these commands one at a time.
+
+```text
+help
+ls /boot
+cat /boot/hello.txt
+write /notes hello from userspace
+append /notes another line
+cat /notes
+exit
+```
+
+Use absolute paths. **`write` creates a new file** and refuses to overwrite an existing one. Both write commands add a newline. The root filesystem lives in RAM and `/boot` is read-only. Backspace edits the line, Ctrl-U clears it and Ctrl-D leaves the session.
+
+**`exit` returns to `%`**. The kernel starts init once per boot, so use `shell` before any `boot` command. To start over, enter `reboot` at `%` to close QEMU and run the Make command again.
+
 ### Physical Boards
 
 Board targets produce an SD-card image instead of an ISO (`image: format: sd` in the board config). For the JH7110 (Orange Pi RV, VisionFive 2):

@@ -32,7 +32,8 @@ constexpr size_t MSG_CAP           = 2048;
 
 constexpr uint64_t KEY_SELF        = 1;
 constexpr uint64_t KEY_CHILD_BASE  = 0x100;
-constexpr size_t MAX_CHILDREN      = 8;
+constexpr size_t MAX_BOOTSTRAP     = 8;
+constexpr size_t MAX_CHILDREN      = MAX_BOOTSTRAP + 1;  // Room for the shell after provider registration.
 constexpr size_t MAX_REGISTRATIONS = 8;
 constexpr size_t MAX_PENDING       = 8;
 constexpr size_t NAME_CAP          = ABI_COORD_NAME_MAX;
@@ -140,8 +141,8 @@ bool register_service(size_t slot, uint64_t txid, const char* name, size_t name_
     for (size_t i = 0; i < MAX_REGISTRATIONS; i++) {
         if (g_names[i].used && name_equal(g_names[i].name, g_names[i].name_len, name, name_len)) {
             log_name("coord: register refused (taken) ", name, name_len);
-            (void)send_message(g_children[slot].mailbox, ABI_COORD_OP_REGISTER, static_cast<uint32_t>(-7),
-                               txid, nullptr, 0, nullptr);
+            (void)send_message(g_children[slot].mailbox, ABI_COORD_OP_REGISTER, static_cast<uint32_t>(-7), txid,
+                               nullptr, 0, nullptr);
             return false;
         }
     }
@@ -153,8 +154,8 @@ bool register_service(size_t slot, uint64_t txid, const char* name, size_t name_
         }
     }
     if (entry == MAX_REGISTRATIONS || name_len == 0) {
-        (void)send_message(g_children[slot].mailbox, ABI_COORD_OP_REGISTER, static_cast<uint32_t>(-10), txid,
-                           nullptr, 0, nullptr);
+        (void)send_message(g_children[slot].mailbox, ABI_COORD_OP_REGISTER, static_cast<uint32_t>(-10), txid, nullptr,
+                           0, nullptr);
         return false;
     }
     if (sys_is_error(send_message(g_children[slot].mailbox, ABI_COORD_OP_REGISTER, 0, txid, nullptr, 0, nullptr))) {
@@ -194,9 +195,27 @@ uint64_t load_via_service(uint64_t vmo, uint64_t size, const char* name, size_t 
     return 0;
 }
 
+struct Terminal {
+    uint64_t handles[3]{};
+    size_t count = 0;
+
+    bool send(uint64_t mailbox) {
+        const abi_message_header header{ABI_COORD_OP_STDIO, 0, 0};
+        sys_copy_out(0, &header, sizeof(header));
+        sys_copy_out(HANDLE_AT, handles, count * sizeof(uint64_t));
+        if (sys_is_error(sys_channel_send(mailbox, 0, sizeof(header), HANDLE_AT, count))) { return false; }
+        count = 0;
+        return true;
+    }
+
+    ~Terminal() {
+        for (size_t i = 0; i < count; ++i) { (void)sys_handle_close(handles[i]); }
+    }
+};
+
 // Start an ordinary image through the loader. Both initrd bootstrap and explicit IMAGE mail use
 // this path. It consumes the VMO on success and failure.
-bool spawn_image(uint64_t vmo, uint64_t image_size, const char* name, size_t name_len) {
+bool spawn_image(uint64_t vmo, uint64_t image_size, const char* name, size_t name_len, Terminal* terminal = nullptr) {
     if (name_len == 0 || name_len > NAME_CAP) {
         // Refused rather than truncated: a child spawned under a shortened identity would then
         // have its own full-name REGISTER refused, and two long module names could collide.
@@ -242,6 +261,15 @@ bool spawn_image(uint64_t vmo, uint64_t image_size, const char* name, size_t nam
         (void)sys_task_kill(g_children[slot].task);
         (void)sys_handle_close(g_children[slot].task);
         (void)sys_handle_close(g_children[slot].mailbox);
+        g_children[slot].used = false;
+        return false;
+    }
+    if (terminal && !terminal->send(handles[1])) {
+        sys_print("coord: shell stream endowment failed\n");
+        (void)sys_port_unbind(g_port, KEY_CHILD_BASE + slot);
+        (void)sys_task_kill(handles[0]);
+        (void)sys_handle_close(handles[0]);
+        (void)sys_handle_close(handles[1]);
         g_children[slot].used = false;
         return false;
     }
@@ -294,7 +322,7 @@ void stop_bootstrap() {
     }
 }
 
-bool bootstrap_archive(const void* bytes, size_t size) {
+bool bootstrap_archive(const void* bytes, size_t size, bool interactive) {
     initrd::Reader reader(bytes, size);
     struct BootstrapImage {
         const uint8_t* data;
@@ -302,9 +330,9 @@ bool bootstrap_archive(const void* bytes, size_t size) {
         size_t name_size;
         char name[NAME_CAP + 1];
     };
-    BootstrapImage images[MAX_CHILDREN + 1]{};
+    BootstrapImage images[MAX_BOOTSTRAP + 1]{};
     size_t count  = 0;
-    size_t loader = MAX_CHILDREN + 1;
+    size_t loader = MAX_BOOTSTRAP + 1;
     initrd::Entry entry;
     // Finish validating and collecting the archive before starting any service.
     for (;;) {
@@ -321,7 +349,7 @@ bool bootstrap_archive(const void* bytes, size_t size) {
         }
         if (!initrd::is_bootstrap_path(entry)) { continue; }
         char name[NAME_CAP + 1];
-        if (count == MAX_CHILDREN + 1 || !initrd::bootstrap_name(entry, name)) {
+        if (count == MAX_BOOTSTRAP + 1 || !initrd::bootstrap_name(entry, name)) {
             sys_print("coord: INVALID INITRD BOOTSTRAP SET\n");
             return false;
         }
@@ -345,7 +373,7 @@ bool bootstrap_archive(const void* bytes, size_t size) {
         if (name_equal(name, name_size, "elf_loader", 10)) { loader = count; }
         ++count;
     }
-    if (loader == MAX_CHILDREN + 1) {
+    if (loader == MAX_BOOTSTRAP + 1) {
         sys_print("coord: INITRD LOADER MISSING\n");
         return false;
     }
@@ -353,6 +381,11 @@ bool bootstrap_archive(const void* bytes, size_t size) {
     if (sys_is_error(loader_image) || !start_loader(loader_image, images[loader].size)) { return false; }
     for (size_t i = 0; i < count; ++i) {
         if (i == loader) { continue; }
+        // These fixtures populate RAM and assume exclusive access to a fresh root.
+        if (interactive && (name_equal(images[i].name, images[i].name_size, "selftest", 8) ||
+                            name_equal(images[i].name, images[i].name_size, "writer", 6))) {
+            continue;
+        }
         uint64_t image = copy_image(images[i].data, images[i].size);
         if (sys_is_error(image) || !spawn_image(image, images[i].size, images[i].name, images[i].name_size)) {
             return false;
@@ -477,13 +510,65 @@ bool endow_file_server(uint64_t vmo, uint64_t size) {
     return wait_for_provider(initrd) && wait_for_provider(ram) && wait_for_registration(files);
 }
 
+// A successful OPEN_RIGHTS or SNAPSHOT reply transfers exactly one handle.
+// Bootstrap uses private channels, with only one request outstanding on each.
+bool file_request(uint64_t channel, uint32_t opcode, size_t payload, uint64_t& handle) {
+    constexpr size_t header_size = sizeof(abi_message_header);
+    const abi_message_header request{opcode, 0, 1};
+    sys_copy_out(0, &request, header_size);
+    if (sys_is_error(sys_channel_send(channel, 0, header_size + payload, 0, 0))) { return false; }
+    const auto signals = sys_object_wait(channel, ABI_CHANNEL_SIGNAL_READABLE | ABI_CHANNEL_SIGNAL_PEER_CLOSED,
+                                         fileservice::STARTUP_TIMEOUT_NS);
+    if (sys_is_error(signals) || !(signals & ABI_CHANNEL_SIGNAL_READABLE)) { return false; }
+    const auto got = sys_channel_recv(channel, MSG_AT, MSG_CAP, ARRIVE_AT, ABI_CHANNEL_MAX_MESSAGE_HANDLES);
+    if (sys_is_error(got)) { return false; }
+    const size_t expected = header_size + (opcode == fileservice::SNAPSHOT ? sizeof(abi_image_payload) : 0);
+    abi_message_header reply{};
+    if (static_cast<uint32_t>(got) == expected) { sys_copy_in(&reply, MSG_AT, header_size); }
+    if (reply.opcode != opcode || reply.txid != request.txid || reply.status != 0 || (got >> 32) != 1) {
+        sys_close_arrived(got, ARRIVE_AT);
+        return false;
+    }
+    sys_copy_in(&handle, ARRIVE_AT, sizeof(handle));
+    return true;
+}
+
+bool start_shell(Terminal& terminal) {
+    // Init retained the root of /boot. Open relative to that capability only
+    // after both providers and the namespace daemon have signalled readiness.
+    constexpr uint32_t masks[] = {fileservice::READ_BYTES, 0};
+    constexpr char path[]      = "bin/shell.elf";
+    sys_copy_out(sizeof(abi_message_header), masks, sizeof(masks));
+    sys_copy_out(sizeof(abi_message_header) + sizeof(masks), path, sizeof(path) - 1);
+    uint64_t file;
+    if (!file_request(g_initrd_root, fileservice::OPEN_RIGHTS, sizeof(masks) + sizeof(path) - 1, file)) {
+        sys_print("coord: cannot open /boot/bin/shell.elf\n");
+        return false;
+    }
+    uint64_t image;
+    const bool received = file_request(file, fileservice::SNAPSHOT, 0, image);
+    (void)sys_handle_close(file);
+    if (!received) {
+        sys_print("coord: shell snapshot failed\n");
+        return false;
+    }
+    abi_image_payload payload;
+    sys_copy_in(&payload, MSG_AT + sizeof(abi_message_header), sizeof(payload));
+    if (payload.size_bytes == 0 || payload.size_bytes > elf::MAX_IMAGE_BYTES ||
+        (sys_obj_info(image) >> 32) != ABI_RIGHT_READ) {
+        (void)sys_handle_close(image);
+        return false;
+    }
+    return spawn_image(image, payload.size_bytes, "shell", 5, &terminal);
+}
+
 // The second bootstrap message is exactly one opaque INITRD VMO. Archive parsing stays here,
 // in userspace; the kernel knows only its exact byte extent and read-only content authority.
-bool receive_initrd() {
+bool receive_initrd(Terminal& terminal) {
     uint64_t got = elf::receive(abi::syscall::BOOTSTRAP_HANDLE, MSG_AT, MSG_CAP, ARRIVE_AT, 4);
     if (sys_is_error(got)) { return false; }
     constexpr size_t FIXED = sizeof(abi_message_header) + sizeof(abi_image_payload);
-    if ((got >> 32) != 1 || (got & 0xffffffff) != FIXED) {
+    if (((got >> 32) != 1 && (got >> 32) != 4) || (got & 0xffffffff) != FIXED) {
         sys_close_arrived(got, ARRIVE_AT);
         return false;
     }
@@ -493,6 +578,10 @@ bool receive_initrd() {
     sys_copy_in(&header, MSG_AT, sizeof(header));
     sys_copy_in(&payload, MSG_AT + sizeof(header), sizeof(payload));
     sys_copy_in(&vmo, ARRIVE_AT, sizeof(vmo));
+    if ((got >> 32) == 4) {
+        terminal.count = 3;
+        sys_copy_in(terminal.handles, ARRIVE_AT + sizeof(vmo), sizeof(terminal.handles));
+    }
     if (header.opcode != ABI_COORD_OP_INITRD || header.status != 0 || header.txid != 0 || payload.size_bytes == 0 ||
         payload.size_bytes > initrd::MAX_ARCHIVE_BYTES) {
         (void)sys_handle_close(vmo);
@@ -504,7 +593,7 @@ bool receive_initrd() {
         (void)sys_handle_close(vmo);
         return false;
     }
-    bool ready = bootstrap_archive(reinterpret_cast<const void*>(mapping), payload.size_bytes);
+    bool ready = bootstrap_archive(reinterpret_cast<const void*>(mapping), payload.size_bytes, terminal.count != 0);
     if (sys_is_error(sys_vmo_unmap(mapping))) { ready = false; }
     if (!ready) {
         (void)sys_handle_close(vmo);
@@ -632,10 +721,15 @@ extern "C" int main() {
         sys_print("coord: PORT SETUP BROKEN\n");
         return 1;
     }
-    if (!receive_initrd()) {
-        sys_print("coord: INITRD BOOT FAILED\n");
-        stop_bootstrap();
-        return 1;
+    {
+        Terminal terminal;
+        if (!receive_initrd(terminal)) {
+            sys_print("coord: INITRD BOOT FAILED\n");
+            stop_bootstrap();
+            return 1;
+        }
+        // A missing or invalid application must not take down the service environment.
+        if (!start_shell(terminal)) { sys_print("coord: shell unavailable\n"); }
     }
     sys_print("coord: serving\n");
 

@@ -5,6 +5,7 @@ boot/u-boot-qemu
 sys/kernel-headers
 sys/kernel
 sys/init
+sys/shell
 sys/selftest
 srv/echo
 srv/files

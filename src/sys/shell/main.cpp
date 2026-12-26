@@ -1,0 +1,336 @@
+#include <abi/message.h>
+#include <abi/syscall.h>
+#include <fileservice/protocol.h>
+#include <streams.h>
+#include <sys.h>
+
+namespace {
+using namespace fileservice;
+constexpr size_t HEADER  = sizeof(abi_message_header);
+constexpr size_t HANDLES = MESSAGE_BYTES;
+constexpr uint32_t CHUNK = MESSAGE_BYTES - HEADER;
+
+struct Endpoint {
+    uint64_t handle = UINT64_MAX;
+    ~Endpoint() {
+        if (handle != UINT64_MAX) { (void)sys_handle_close(handle); }
+    }
+};
+
+template <typename T> T field(size_t at) {
+    T value;
+    sys_copy_in(&value, at, sizeof(value));
+    return value;
+}
+
+enum class Result { OK, COMMAND_ERROR, FATAL, EXIT };
+
+// Keep recoverable feedback in order with the echo and next prompt, even on paste.
+Result error(const char* text) {
+    bool ok = streams::interactive() ? streams::print(text) : streams::error(text);
+    return ok ? Result::COMMAND_ERROR : Result::FATAL;
+}
+
+// One synchronous request at a time. A timeout ends the session, so no late
+// reply can be mistaken for the result of another command.
+Result request(uint64_t channel, uint32_t opcode, size_t payload, size_t& size, Endpoint* opened = nullptr) {
+    static uint64_t txid = 0;
+    const abi_message_header header{opcode, 0, ++txid};
+    sys_copy_out(0, &header, HEADER);
+    if (sys_is_error(sys_channel_send(channel, 0, HEADER + payload, 0, 0))) { return Result::FATAL; }
+    const auto signals =
+        sys_object_wait(channel, ABI_CHANNEL_SIGNAL_READABLE | ABI_CHANNEL_SIGNAL_PEER_CLOSED, STARTUP_TIMEOUT_NS);
+    if (sys_is_error(signals) || !(signals & ABI_CHANNEL_SIGNAL_READABLE)) { return Result::FATAL; }
+    const auto got = sys_channel_recv(channel, 0, MESSAGE_BYTES, HANDLES, ABI_CHANNEL_MAX_MESSAGE_HANDLES);
+    if (sys_is_error(got)) { return Result::FATAL; }
+    size             = static_cast<uint32_t>(got);
+    const auto reply = size >= HEADER ? field<abi_message_header>(0) : abi_message_header{};
+    if (reply.txid != txid || reply.opcode != opcode || (got >> 32) != (opened && !reply.status ? 1u : 0u) ||
+        ((opened || reply.status) && size != HEADER)) {
+        sys_close_arrived(got, HANDLES);
+        return Result::FATAL;
+    }
+    switch (reply.status) {
+        case 0: break;
+        case NOT_FOUND: return error("shell: not found\n");
+        case INVALID_PATH: return error("shell: invalid path\n");
+        case READ_ONLY: return error("shell: read-only filesystem\n");
+        case ALREADY_EXISTS: return error("shell: already exists\n");
+        case WRONG_KIND: return error("shell: wrong file type\n");
+        default: return error("shell: request failed\n");
+    }
+    if (opened) { opened->handle = field<uint64_t>(HANDLES); }
+    return Result::OK;
+}
+
+Result open_node(uint64_t root, const char* path, uint32_t right, Endpoint& node, uint32_t ceiling = 0,
+                 uint32_t op = OPEN_RIGHTS) {
+    const uint32_t masks[] = {right, ceiling};
+    sys_copy_out(HEADER, masks, sizeof(masks));
+    size_t size;
+    return request(root, op, sizeof(masks) + sys_stage(HEADER + sizeof(masks), path), size, &node);
+}
+
+Result list(uint64_t directory) {
+    uint64_t cursor = 0;
+    do {
+        sys_copy_out(HEADER, &cursor, sizeof(cursor));
+        size_t size;
+        auto result = request(directory, READ_DIR, sizeof(cursor), size);
+        if (result != Result::OK) { return result; }
+        size_t at = HEADER + sizeof(cursor) + sizeof(uint32_t);
+        if (size < at) { return Result::FATAL; }
+        const auto next = field<uint64_t>(HEADER);
+        const auto end  = field<uint32_t>(HEADER + sizeof(cursor));
+        if (end != (next == 0 ? 1u : 0u) || (next && (next == cursor || size == at))) { return Result::FATAL; }
+        cursor = next;
+        while (at < size) {
+            if (size - at < 3) { return Result::FATAL; }
+            const size_t length = field<uint16_t>(at);
+            const auto kind     = field<uint8_t>(at + 2);
+            at += 3;
+            if (!length || length > size - at || (kind != FILE && kind != DIRECTORY)) { return Result::FATAL; }
+            // Reuse the consumed message prefix to print each complete line in one write.
+            char* bytes = sys_ipc_base();
+            for (size_t i = 0; i < length; ++i) { bytes[i] = bytes[at + i]; }
+            const auto suffix = sys_stage(length, kind == DIRECTORY ? "/\n" : "\n");
+            if (!streams::write(bytes, length + suffix)) { return Result::FATAL; }
+            at += length;
+        }
+    } while (cursor);
+    return Result::OK;
+}
+
+Result read_chunk(uint64_t file, uint64_t offset, size_t& length) {
+    sys_copy_out(HEADER, &offset, sizeof(offset));
+    sys_copy_out(HEADER + sizeof(offset), &CHUNK, sizeof(CHUNK));
+    size_t size;
+    auto result = request(file, READ, sizeof(offset) + sizeof(CHUNK), size);
+    if (result == Result::OK) { length = size - HEADER; }
+    return result;
+}
+
+Result cat(uint64_t file) {
+    uint64_t offset = 0;
+    for (;;) {
+        size_t length;
+        auto result = read_chunk(file, offset, length);
+        if (result != Result::OK || !length) { return result; }
+        // Never feed an executable or terminal escape sequence to the console.
+        const char* data = sys_ipc_base() + HEADER;
+        for (size_t i = 0; i < length; ++i) {
+            const auto c = static_cast<unsigned char>(data[i]);
+            if ((c < 32 && c != '\n' && c != '\r' && c != '\t') || (c >= 127 && c < 160)) {
+                return error("shell: binary data\n");
+            }
+        }
+        if (!streams::write(data, length)) { return Result::FATAL; }
+        offset += length;
+    }
+}
+
+bool same(const char* a, const char* b) {
+    while (*a && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
+char* spaces(char* text) {
+    while (*text == ' ' || *text == '\t') { ++text; }
+    return text;
+}
+
+// Split a token in place. The final argument (including any spaces) is left intact.
+char* token(char*& text) {
+    char* start = spaces(text);
+    text        = start;
+    while (*text && *text != ' ' && *text != '\t') { ++text; }
+    if (*text) { *text++ = '\0'; }
+    text = spaces(text);
+    return start;
+}
+
+Result write_line(uint64_t root, char* path, const char* text, bool create) {
+    if (*path != '/' || !path[1] || !*text) { return error("shell: expected /path text\n"); }
+    ++path;
+    Endpoint parent, file;
+    uint64_t directory = root;
+    if (create) {
+        // CREATE takes a single component and attenuates the new file's rights.
+        char* slash = nullptr;
+        for (char* p = path; *p; ++p) {
+            if (*p == '/') { slash = p; }
+        }
+        if (slash) {
+            if (slash == path || !slash[1]) { return error("shell: invalid path\n"); }
+            *slash      = '\0';
+            auto result = open_node(root, path, CREATE_CHILD, parent, APPEND_BYTES);
+            if (result != Result::OK) { return result; }
+            directory = parent.handle;
+            path      = slash + 1;
+        }
+    }
+    auto result = open_node(directory, path, APPEND_BYTES, file, 0, create ? CREATE : OPEN_RIGHTS);
+    if (result != Result::OK) { return result; }
+    sys_copy_out(HEADER, &APPEND_OFFSET, sizeof(APPEND_OFFSET));
+    const size_t length                                     = sys_stage(HEADER + sizeof(APPEND_OFFSET), text);
+    sys_ipc_base()[HEADER + sizeof(APPEND_OFFSET) + length] = '\n';
+    size_t size;
+    result = request(file.handle, WRITE, sizeof(APPEND_OFFSET) + length + 1, size);
+    return result == Result::OK && size != HEADER ? Result::FATAL : result;
+}
+
+Result execute(uint64_t root, char* line) {
+    char* command = token(line);
+    if (!*command) { return Result::OK; }
+    if (same(command, "exit")) { return Result::EXIT; }
+    if (same(command, "help")) {
+        return streams::print(
+                   "ls [/path]          List a directory\n"
+                   "cat /path           Print a file\n"
+                   "write /path text    Create a file with one line\n"
+                   "append /path text   Add a line to an existing file\n"
+                   "exit                Leave the shell\n")
+                   ? Result::OK
+                   : Result::FATAL;
+    }
+    if (same(command, "write") || same(command, "append")) {
+        char* path = token(line);
+        return write_line(root, path, line, same(command, "write"));
+    }
+    const bool ls = same(command, "ls");
+    if (!ls && !same(command, "cat")) { return error("shell: unknown command, try help\n"); }
+    if (ls && !*line) { return list(root); }
+    if (*line != '/') { return error("shell: expected absolute path\n"); }
+    Endpoint node;
+    if (line[1]) {
+        auto result = open_node(root, line + 1, ls ? LIST : READ_BYTES, node);
+        if (result != Result::OK) { return result; }
+    }
+    const auto target = line[1] ? node.handle : root;
+    return ls ? list(target) : cat(target);
+}
+
+// Once a line overflows, consume its tail without dispatching a partial command.
+constexpr size_t LINE_BYTES = 512;
+static_assert(LINE_BYTES + sizeof(APPEND_OFFSET) <= CHUNK);
+
+bool prompt(uint64_t root) {
+    bool after_cr = false;
+    if (!streams::print("Archipelago userspace shell. Type help for commands.\n")) { return false; }
+    for (;;) {
+        if (!streams::print("archipelago> ")) { return false; }
+        char line[LINE_BYTES];
+        size_t used   = 0;
+        bool overflow = false;
+        for (;;) {
+            const int input = streams::read_char();
+            if (input < 0 || input == 4) { return streams::print("\n"); }
+            if (after_cr && input == '\n') {
+                after_cr = false;
+                continue;
+            }
+            after_cr = input == '\r';
+            if (after_cr || input == '\n') {
+                if (!streams::print("\n")) { return false; }
+                break;
+            }
+            if (input == 3 || input == 21) {
+                while (used) {
+                    --used;
+                    if (!streams::print("\b \b")) { return false; }
+                }
+                overflow = false;
+                if (input == 3) {
+                    if (!streams::print("^C\n")) { return false; }
+                    break;
+                }
+                continue;
+            }
+            if (overflow) { continue; }
+            if (input == '\b' || input == 127) {
+                if (used) {
+                    --used;
+                    if (!streams::print("\b \b")) { return false; }
+                }
+                continue;
+            }
+            if (input < 32 || input > 126) { continue; }
+            if (used == sizeof(line) - 1) {
+                overflow = true;
+                continue;
+            }
+            line[used++] = static_cast<char>(input);
+            if (!streams::write(&line[used - 1], 1)) { return false; }
+        }
+        line[used]        = '\0';
+        const auto result = overflow ? error("shell: line too long\n") : execute(root, line);
+        if (result == Result::EXIT) { return true; }
+        if (result == Result::FATAL) { return false; }
+    }
+}
+
+bool run(uint64_t root, uint64_t script) {
+    // Commands also use the IPC buffer. Preserve the unread script bytes across them.
+    char chunk[CHUNK];
+    char line[LINE_BYTES];
+    size_t used     = 0;
+    bool invalid    = false;
+    uint64_t offset = 0;
+    for (;;) {
+        size_t length;
+        if (read_chunk(script, offset, length) != Result::OK) { return false; }
+        // Treat EOF as a final newline for unterminated scripts.
+        if (length) {
+            sys_copy_in(chunk, HEADER, length);
+        } else {
+            chunk[0] = '\n';
+        }
+        for (size_t i = 0; i < (length ? length : 1); ++i) {
+            const char c = chunk[i];
+            if (c == '\n') {
+                if (used && line[used - 1] == '\r') { --used; }
+                line[used] = '\0';
+                if (invalid) {
+                    streams::error("shell: invalid command line\n");
+                } else if (used) {
+                    const auto result = execute(root, line);
+                    if (result == Result::EXIT) { return true; }
+                    if (result == Result::FATAL) { return false; }
+                }
+                used    = 0;
+                invalid = false;
+            } else if (c == '\0' || used == sizeof(line) - 1) {
+                invalid = true;
+            } else {
+                line[used++] = c;
+            }
+        }
+        if (!length) { return true; }
+        offset += length;
+    }
+}
+}  // namespace
+
+int shell_main() {
+    Endpoint root, script;
+    size_t size;
+    if (request(ABI_BOOTSTRAP_HANDLE, ABI_COORD_OP_CONNECT, sys_stage(HEADER, NAME), size, &root) != Result::OK) {
+        streams::error("shell: cannot connect to files\n");
+        return 1;
+    }
+    if (streams::interactive()) { return prompt(root.handle) ? 0 : 1; }
+    if (open_node(root.handle, "boot/etc/shell.rc", READ_BYTES, script) != Result::OK) {
+        streams::error("shell: startup failed\n");
+        return 1;
+    }
+    streams::print("shell: reading /boot/etc/shell.rc\n");
+    if (!run(root.handle, script.handle)) {
+        streams::error("shell: batch failed\n");
+        return 1;
+    }
+    streams::print("shell: batch complete\n");
+    return 0;
+}
