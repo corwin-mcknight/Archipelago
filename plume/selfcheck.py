@@ -11,6 +11,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import yaml
+
 from plume.config import Config
 from plume.package import Package
 
@@ -31,37 +33,26 @@ def _expect_invalid_config(path, message):
         raise AssertionError(f"{path.name} should be rejected")
 
 
+def project_config(root, arch="x86_64", **options):
+    """Create a minimal on-disk build configuration for isolated package checks."""
+    build = f"./build/{arch}"
+    config = dict(arch=arch, build_dir=build, tmp_path=f"{build}/tmp", sysroot=f"{build}/sysroot",
+                  tools_path="./build/tools", source_dir="./src", repo_path="./repo")
+    config.update(options)
+    return Config(_write(root, arch, yaml.safe_dump({"config": config})))
+
+
 def check_overlay_merge(root):
-    _write(root, "riscv64", "config:\n  arch: riscv64\n  board: virt\n  triple: riscv64-unknown-none\n"
-                            "  cc: clang\n  memory: 256\n  build_dir: ./build/riscv64\n")
-    path = _write(root, "riscv64^visionfive2",
-                  "config:\n  base: riscv64\n  board: visionfive2\n  memory: 8192\n")
-
-    cfg = Config(path)
-    assert cfg.get_arch() == "riscv64", cfg.get_arch()
-    assert cfg.get_board() == "visionfive2", cfg.get_board()
-    assert cfg.target_name() == "riscv64^visionfive2", cfg.target_name()
-    # Inherited from base
-    assert cfg.get("triple") == "riscv64-unknown-none", cfg.get("triple")
-    assert cfg.get("cc") == "clang"
-    # Overridden by the overlay
-    assert cfg.get("memory") == 8192, cfg.get("memory")
-    # `base` is consumed by the merge and never reaches the resolved config
-    assert cfg.get("base") is None
-    # Paths still resolve against project_root
+    base = project_config(root, "riscv64", board="virt", triple="riscv64-unknown-none", cc="clang", memory=256)
+    cfg = Config(_write(root, "riscv64^visionfive2", "config:\n  base: riscv64\n  board: visionfive2\n  memory: 8192\n"))
+    assert cfg.get_arch() == "riscv64" and cfg.get_board() == "visionfive2"
+    assert cfg.target_name() == "riscv64^visionfive2"
+    assert cfg.get("triple") == "riscv64-unknown-none" and cfg.get("cc") == "clang"
+    assert cfg.get("memory") == 8192 and cfg.get("base") is None
     assert os.path.isabs(cfg.get("build_dir"))
-
-
-def check_board_excluded_from_build_hash(root):
-    """A board target must share package staleness with its arch, or every
-    board rebuilds the world and the cascade buys nothing."""
-    base = _write(root, "riscv64", "config:\n  arch: riscv64\n  board: virt\n  triple: riscv64-unknown-none\n")
-    board = _write(root, "riscv64^visionfive2", "config:\n  base: riscv64\n  board: visionfive2\n  memory: 8192\n")
-    assert Config(base).build_hash == Config(board).build_hash
-
-    # ...but a real toolchain difference must still invalidate.
+    assert base.build_hash == cfg.build_hash, "board and memory should not invalidate shared packages"
     other = _write(root, "riscv64^oddball", "config:\n  base: riscv64\n  board: oddball\n  triple: riscv32-unknown-none\n")
-    assert Config(base).build_hash != Config(other).build_hash
+    assert base.build_hash != Config(other).build_hash
 
 
 def check_bad_base(root):
@@ -74,30 +65,17 @@ def check_bad_base(root):
 
 
 def check_qualifier(_root):
-    data = {"description": "k", "varies_by": ["board"]}
-    plain = {"description": "l"}
-
-    # Board-varying package on a board target: qualifier and paths carry the board.
-    k = Package.parse("sys/kernel", data, arch="riscv64", board="virt")
-    assert k.qualified_name == "sys/kernel~riscv64^virt", k.qualified_name
-    assert k.variant_suffix == "^virt"
-    assert k.varies_by_board
-
-    # A package that declares nothing resolves at the arch level and is shared
-    # by every board -- the normal case, not a miss.
-    l = Package.parse("boot/limine", plain, arch="riscv64", board="virt")
-    assert l.qualified_name == "boot/limine~riscv64", l.qualified_name
-    assert l.variant_suffix == ""
-    assert not l.varies_by_board
-
-    # Declaring the axis is inert on a target that names no board.
-    n = Package.parse("sys/kernel", data, arch="riscv64")
-    assert n.qualified_name == "sys/kernel~riscv64", n.qualified_name
-    assert n.variant_suffix == ""
-
-    # No arch at all (host-side listing) stays unqualified.
-    u = Package.parse("sys/kernel", data)
-    assert u.qualified_name == "sys/kernel", u.qualified_name
+    for arch, board, varies, suffix in [
+        ("riscv64", "virt", ["board"], "~riscv64^virt"),
+        ("riscv64", "virt", [], "~riscv64"),
+        ("riscv64", "", ["board"], "~riscv64"),
+        ("", "", ["board"], ""),
+    ]:
+        pkg = Package.parse("sys/kernel", {"varies_by": varies}, arch=arch, board=board)
+        assert pkg.qualified_name == "sys/kernel" + suffix, pkg.qualified_name
+        assert pkg.variant_suffix == ("^virt" if "^" in suffix else "")
+        if board:
+            assert pkg.varies_by_board == bool(varies)
 
 
 def check_arches_gating_ignores_board(_root):
@@ -120,33 +98,20 @@ def check_shared_paths_for_non_varying_package(root):
     workdir and object dir paths for a package that does not vary."""
     from plume.env import get_build_env, package_obj_dir
 
-    base = _write(root, "riscv64", "config:\n  arch: riscv64\n  board: virt\n"
-                                   "  build_dir: ./build/riscv64\n  tmp_path: ./build/riscv64/tmp\n"
-                                   "  sysroot: ./build/riscv64/sysroot\n  repo_path: ./repo\n"
-                                   "  source_dir: ./src\n  tools_path: ./build/tools\n")
-    board_path = _write(root, "riscv64^visionfive2",
-                        "config:\n  base: riscv64\n  board: visionfive2\n"
-                        "  sysroot: ./build/riscv64/boards/visionfive2/sysroot\n")
-    arch_cfg, board_cfg = Config(base), Config(board_path)
+    base = project_config(root, "riscv64", board="virt")
+    other = Config(_write(root, "riscv64^board", "config:\n  base: riscv64\n  board: board\n  sysroot: ./board\n"))
 
-    shared = {"description": "s"}
-    varying = {"description": "v", "varies_by": ["board"]}
+    def paths(config, varies):
+        board = config.get_board()
+        pkg = Package.parse("sys/kernel", {"varies_by": varies}, arch="riscv64", board=board)
+        env = get_build_env(config, pkg)
+        assert env["ARCH"] == "riscv64"
+        assert env.get("BOARD") == (board if varies else None)
+        return env["WORKDIR"], package_obj_dir(config, pkg)
 
-    a = Package.parse("boot/limine", shared, arch="riscv64", board="virt")
-    b = Package.parse("boot/limine", shared, arch="riscv64", board="visionfive2")
-    assert get_build_env(arch_cfg, a)["WORKDIR"] == get_build_env(board_cfg, b)["WORKDIR"]
-    assert package_obj_dir(arch_cfg, a) == package_obj_dir(board_cfg, b)
-
-    # ...and a board-varying package must produce DIFFERENT ones.
-    ka = Package.parse("sys/kernel", varying, arch="riscv64", board="virt")
-    kb = Package.parse("sys/kernel", varying, arch="riscv64", board="visionfive2")
-    assert get_build_env(arch_cfg, ka)["WORKDIR"] != get_build_env(board_cfg, kb)["WORKDIR"]
-    assert package_obj_dir(arch_cfg, ka) != package_obj_dir(board_cfg, kb)
-
-    # BOARD reaches only the package that declared the axis; ARCH stays bare.
-    assert get_build_env(arch_cfg, ka)["BOARD"] == "virt"
-    assert "BOARD" not in get_build_env(arch_cfg, a)
-    assert get_build_env(arch_cfg, ka)["ARCH"] == "riscv64"
+    assert paths(base, []) == paths(other, [])
+    for a, b in zip(paths(base, ["board"]), paths(other, ["board"])):
+        assert a != b, a
 
 
 def check_content_hash_staleness(root):
@@ -162,54 +127,34 @@ def check_content_hash_staleness(root):
     makefile.write_text("all:\n")
     stamp = os.path.join(root, "work", ".plume-stamp")
 
-    _tree_hashes.cache_clear()  # the walk is cached per invocation
-    update(stamp, "hash", [filesdir])
-    assert is_stale(stamp, "hash", [filesdir]) is None
-    assert is_stale(stamp, "other", [filesdir]) == "config changed"
-
-    # mtime-only change: still fresh.
-    os.utime(makefile, (time.time() + 60,) * 2)
-    _tree_hashes.cache_clear()
-    assert is_stale(stamp, "hash", [filesdir]) is None
-
-    # Content change.
-    makefile.write_text("all:\n\t@true\n")
-    _tree_hashes.cache_clear()
-    assert is_stale(stamp, "hash", [filesdir]) == "source changed: Makefile"
-
-    # New file.
-    _tree_hashes.cache_clear()
-    update(stamp, "hash", [filesdir])
     patch = filesdir / "patch.diff"
-    patch.touch()
-    _tree_hashes.cache_clear()
-    assert is_stale(stamp, "hash", [filesdir]) == "source added: patch.diff"
-
-    # Deleted file.
-    _tree_hashes.cache_clear()
-    update(stamp, "hash", [filesdir])
-    patch.unlink()
-    _tree_hashes.cache_clear()
-    assert is_stale(stamp, "hash", [filesdir]) == "source removed: patch.diff"
+    for change, expected in [
+        (lambda: os.utime(makefile, (time.time() + 60,) * 2), None),
+        (lambda: makefile.write_text("all:\n\t@true\n"), "source changed: Makefile"),
+        (patch.touch, "source added: patch.diff"),
+        (patch.unlink, "source removed: patch.diff"),
+    ]:
+        _tree_hashes.cache_clear()
+        update(stamp, "hash", [filesdir])
+        assert is_stale(stamp, "hash", [filesdir]) is None
+        assert is_stale(stamp, "other", [filesdir]) == "config changed"
+        change()
+        _tree_hashes.cache_clear()
+        assert is_stale(stamp, "hash", [filesdir]) == expected, expected
 
 
 def check_compose_conflict(root):
-    """Two packages claiming one sysroot path is an error at compose time."""
     from plume.builder import _commit
 
-    sysroot = os.path.join(root, "sysroot")
-    os.makedirs(sysroot)
-    stagings = {}
-    for name in ("boot/aa", "boot/bb"):
-        d = os.path.join(root, name.replace("/", "-"), "install")
-        os.makedirs(os.path.join(d, "boot"))
-        open(os.path.join(d, "boot", "shared.bin"), "w").close()
-        stagings[name] = d
-
+    sysroot = root / "sysroot"
+    sysroot.mkdir()
     owners = {}
-    assert _commit("boot/aa", stagings["boot/aa"], sysroot, owners) is True
-    assert os.path.isfile(os.path.join(sysroot, "boot", "shared.bin"))
-    assert _commit("boot/bb", stagings["boot/bb"], sysroot, owners) is False, "conflict not detected"
+    for name, accepted in (("boot/aa", True), ("boot/bb", False)):
+        staging = root / name / "install"
+        (staging / "boot").mkdir(parents=True)
+        (staging / "boot/shared.bin").touch()
+        assert _commit(name, str(staging), str(sysroot), owners) is accepted
+        assert (sysroot / "boot/shared.bin").is_file()
 
 
 def run_checks(*modules):

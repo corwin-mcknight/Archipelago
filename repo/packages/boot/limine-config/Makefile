@@ -1,13 +1,5 @@
-.PHONY: pkg_get_source pkg_configure pkg_build pkg_install
-
-pkg_get_source:
-	@true
-
-pkg_configure:
-	@true
-
-pkg_build:
-	@true
+CUSTOM_BUILD := yes
+include $(FILESDIR)/../../shared/live.mk
 
 pkg_install:
 	@echo "[plume] Installing $(CATEGORY)/$(PN) for $(ARCH)"

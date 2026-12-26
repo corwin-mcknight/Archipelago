@@ -10,6 +10,7 @@ import subprocess
 import tarfile
 from unittest.mock import patch
 
+from plume.selfcheck import project_config
 from plume.initrd import INITRD_PATH, RUNTIME_ROOT, _archive_name, assemble_initrd, write_archive
 
 
@@ -155,18 +156,11 @@ def check_initrd_bootstrap_policy(root):
 def check_initrd_package_recomposition(root):
     """An ordinary rebuild must retire outputs removed from pkg_install."""
     from plume.builder import build_needed, orchestrate
-    from plume.config import Config
     from plume.env import get_build_env
     from plume.package import Package
     from plume.stamp import _tree_hashes
 
-    config_dir = root / "repo/config"
-    config_dir.mkdir(parents=True)
-    config_path = config_dir / "test.yaml"
-    config_path.write_text("config:\n  arch: x86_64\n  sysroot: ./sysroot\n  build_dir: ./build\n"
-                           "  tmp_path: ./build/tmp\n  tools_path: ./build/tools\n"
-                           "  source_dir: ./src\n  repo_path: ./repo\n")
-    config = Config(config_path)
+    config = project_config(root)
     package = Package.parse("sys/runtime", {}, arch="x86_64", board="pc")
     package_dir = root / "repo/packages/sys/runtime"
     package_dir.mkdir(parents=True)
@@ -175,38 +169,29 @@ def check_initrd_package_recomposition(root):
               "pkg_install:\n\tmkdir -p $(D)/boot $(D)/usr/share/initrd/bootstrap\n"
               "\tprintf init > $(D)/boot/init.bin\n"
               "\tprintf loader > $(D)/usr/share/initrd/bootstrap/elf_loader.elf\n")
-    makefile.write_text(common + "\tprintf old > $(D)/usr/share/initrd/bootstrap/old.elf\n")
-    with redirect_stdout(io.StringIO()):
-        assert orchestrate(config, [package], [package]) == 0
-        assemble_initrd(config.get("sysroot"))
-        makefile.write_text(common + "\tprintf new > $(D)/usr/share/initrd/bootstrap/new.elf\n")
-        _tree_hashes.cache_clear()
-        assert orchestrate(config, [package], [package]) == 0
-        assemble_initrd(config.get("sysroot"))
-    with tarfile.open(Path(config.get("sysroot")) / INITRD_PATH, "r:") as archive:
-        assert "bootstrap/new.elf" in archive.getnames()
-        assert "bootstrap/old.elf" not in archive.getnames()
 
-    # A failed install leaves a nonempty staging directory but no valid
-    # package output. Reverting the input must not revive the old stamp.
-    successful_inputs = makefile.read_text()
-    makefile.write_text(common + "\tprintf partial > $(D)/usr/share/initrd/bootstrap/partial.elf\n\tfalse\n")
-    _tree_hashes.cache_clear()
-    with redirect_stdout(io.StringIO()):
-        assert orchestrate(config, [package], [package]) == 1
-    staging = Path(get_build_env(config, package)["D"])
-    assert (staging / RUNTIME_ROOT / "bootstrap/partial.elf").is_file()
-    assert not (staging / RUNTIME_ROOT / "bootstrap/new.elf").exists()
-    makefile.write_text(successful_inputs)
-    _tree_hashes.cache_clear()
-    assert build_needed(config, package) is not None, "source revert trusted a failed rebuild"
-    with redirect_stdout(io.StringIO()):
-        assert orchestrate(config, [package], [package]) == 0
-        assemble_initrd(config.get("sysroot"))
+    def build(name, *, fail=False):
+        install = f"\tprintf {name} > $(D)/usr/share/initrd/bootstrap/{name}.elf\n"
+        makefile.write_text(common + install + ("\tfalse\n" if fail else ""))
+        _tree_hashes.cache_clear()
+        assert build_needed(config, package) is not None, f"stale outputs trusted for {name}"
+        with redirect_stdout(io.StringIO()):
+            assert orchestrate(config, [package], [package]) == int(fail)
+        if not fail:
+            assemble_initrd(config.get("sysroot"))
+            with tarfile.open(Path(config.get("sysroot")) / INITRD_PATH, "r:") as archive:
+                assert f"bootstrap/{name}.elf" in archive.getnames()
+                return archive.getnames()
+
+    build("old")
+    assert "bootstrap/old.elf" not in build("new")
+    # A failed install leaves partial staging. Restoring the previous recipe must force a rebuild.
+    build("partial", fail=True)
+    staging = Path(get_build_env(config, package)["D"]) / RUNTIME_ROOT / "bootstrap"
+    assert (staging / "partial.elf").is_file()
+    assert not (staging / "new.elf").exists()
+    assert "bootstrap/partial.elf" not in build("new")
     assert build_needed(config, package) is None
-    with tarfile.open(Path(config.get("sysroot")) / INITRD_PATH, "r:") as archive:
-        assert "bootstrap/new.elf" in archive.getnames()
-        assert "bootstrap/partial.elf" not in archive.getnames()
 
 
 def check_initrd_image_paths(root):
@@ -218,15 +203,8 @@ def check_initrd_image_paths(root):
     tools.mkdir(parents=True)
     (tools / "BOOTRISCV64.EFI").write_bytes(b"efi")
 
-    class Config:
-        def get(self, key, default=None):
-            return {"sysroot": str(sysroot), "tools_path": str(root / "tools"),
-                    "image_output": str(root / "image.iso"),
-                    "image": {"efi_boot": "boot/efi.bin"}}.get(key, default)
-
-        def get_arch(self):
-            return "riscv64"
-
+    config = project_config(root, "riscv64", sysroot="./sysroot", tools_path="./tools",
+                            image_output="./image.iso", image={"efi_boot": "boot/efi.bin"})
     seen = []
 
     def run(argv, **kwargs):
@@ -245,13 +223,13 @@ def check_initrd_image_paths(root):
         return subprocess.CompletedProcess(argv, 0, "")
 
     with patch("plume.image.subprocess.run", side_effect=run):
-        assert assemble_iso(Config())
-        assert assemble_sd(Config(), output=str(root / "sd.img"))
+        assert assemble_iso(config)
+        assert assemble_sd(config, output=str(root / "sd.img"))
     assert seen == ["xorriso", "mcopy"]
     (sysroot / "boot/init.bin").unlink()
     with patch("plume.image.subprocess.run") as run, redirect_stderr(io.StringIO()):
-        assert not assemble_iso(Config())
-        assert not assemble_sd(Config(), output=str(root / "sd.img"))
+        assert not assemble_iso(config)
+        assert not assemble_sd(config, output=str(root / "sd.img"))
         run.assert_not_called()
 
 

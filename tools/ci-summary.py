@@ -31,28 +31,26 @@ def text(value):
     return value
 
 
-def load_report(path):
-    report = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(report, dict):
-        raise ValueError("expected a JSON object")
-    return report
-
-
-def test_summary(path):
+def summarize(path, label, render):
     try:
-        report = load_report(path)
-        results = report["results"]
-        if not isinstance(results, list) or any(
-            not isinstance(result, dict)
-            or not isinstance(result.get("id"), str)
-            or result.get("outcome") not in ("pass", "fail", "incomplete")
-            or not isinstance(result.get("diagnostics", {}), dict)
-            or not isinstance(result.get("failures", []), list)
-            for result in results
-        ):
+        report = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(report, dict):
+            raise ValueError("expected a JSON object")
+        return render(report)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return [f"**{label} unavailable:** {text(path)} ({text(error)}).", ""]
+
+
+def test_summary(report):
+    results = report["results"]
+    if not isinstance(results, list):
+        raise ValueError("invalid results array")
+    for result in results:
+        if not (isinstance(result, dict) and isinstance(result.get("id"), str)
+                and result.get("outcome") in ("pass", "fail", "incomplete")
+                and isinstance(result.get("diagnostics", {}), dict)
+                and isinstance(result.get("failures", []), list)):
             raise ValueError("invalid results array")
-    except (OSError, UnicodeError, ValueError, KeyError, TypeError) as error:
-        return [f"**Test counts unavailable:** {text(path)} ({text(error)}).", ""]
 
     # QEMU's shared schema counts skips as passes. Preserve the richer outcome.
     skipped = sum(result.get("diagnostics", {}).get("detailed_outcome") == "skipped"
@@ -73,41 +71,33 @@ def test_summary(path):
     return lines
 
 
-def coverage_summary(path):
-    try:
-        report = load_report(path)
-        coverage = report["lines"]
-        percent = float(coverage["percent"])
-        covered, total = int(coverage["covered"]), int(coverage["count"])
-        minimum = report.get("min_required")
-        lines = [f"**Line coverage: {percent:.2f}% ({covered}/{total} lines).**", ""]
-        if minimum is not None:
-            minimum = float(minimum)
-            outcome = "met" if percent >= minimum else "not met"
-            lines.extend([f"Line coverage gate: {minimum:.2f}% — {outcome}.", ""])
-        return lines
-    except (OSError, UnicodeError, ValueError, KeyError, TypeError) as error:
-        return [f"**Coverage unavailable:** {text(path)} ({text(error)}).", ""]
+def coverage_summary(report):
+    coverage = report["lines"]
+    percent = float(coverage["percent"])
+    covered, total = int(coverage["covered"]), int(coverage["count"])
+    minimum = report.get("min_required")
+    lines = [f"**Line coverage: {percent:.2f}% ({covered}/{total} lines).**", ""]
+    if minimum is not None:
+        minimum = float(minimum)
+        outcome = "met" if percent >= minimum else "not met"
+        lines.extend([f"Line coverage gate: {minimum:.2f}% — {outcome}.", ""])
+    return lines
 
 
 def step_summary(steps):
-    lines = []
-    if steps:
-        lines.extend(["| Step | Outcome |", "| --- | --- |"])
-        for name, step in steps.items():
-            lines.append(f"| {text(name.replace('_', ' '))} | {text(step.get('outcome', 'unknown'))} |")
-        lines.append("")
-    artifacts = [(name, step.get("outputs", {}).get("artifact-url"))
-                 for name, step in steps.items() if name.endswith("_artifact")]
+    if not steps:
+        return []
+    lines = ["| Step | Outcome |", "| --- | --- |"]
+    artifacts = []
+    for name, step in steps.items():
+        label = text(name.replace("_", " "))
+        lines.append(f"| {label} | {text(step.get('outcome', 'unknown'))} |")
+        if name.endswith("_artifact"):
+            url = step.get("outputs", {}).get("artifact-url")
+            artifacts.append(f"- [{label}]({url})" if url else f"- {label}: not uploaded; inspect the upload step and logs.")
+    lines.append("")
     if artifacts:
-        lines.extend(["**Artifacts** (retained for 14 days):", ""])
-        for name, url in artifacts:
-            label = text(name.replace("_", " "))
-            if url:
-                lines.append(f"- [{label}]({url})")
-            else:
-                lines.append(f"- {label}: not uploaded; inspect the upload step and logs.")
-        lines.append("")
+        lines.extend(["**Artifacts** (retained for 14 days):", "", *artifacts, ""])
     return lines
 
 
@@ -123,9 +113,9 @@ def main():
              f"**Job status: {text(os.environ.get('CI_JOB_STATUS', 'unknown'))}**", "",
              SCOPES[args.kind], "", "**Hardware validation: not run in this job.**", ""]
     if args.results:
-        lines.extend(test_summary(args.results))
+        lines.extend(summarize(args.results, "Test counts", test_summary))
     if args.coverage:
-        lines.extend(coverage_summary(args.coverage))
+        lines.extend(summarize(args.coverage, "Coverage", coverage_summary))
     steps = json.loads(os.environ.get("CI_STEPS", "{}"))
     lines.extend(step_summary(steps))
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")

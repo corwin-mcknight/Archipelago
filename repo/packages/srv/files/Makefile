@@ -1,7 +1,5 @@
-.PHONY: pkg_get_source pkg_configure pkg_build pkg_install
-
-pkg_get_source pkg_configure:
-	@true
+CUSTOM_BUILD := yes
+include $(FILESDIR)/../../shared/live.mk
 
 pkg_build: files ramfs initrd_fs
 

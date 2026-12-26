@@ -2,7 +2,7 @@
 
 After a successful build, plume records the config's build hash and a
 per-file content hash of every input tree -- the package's own files under
-repo/packages/ for every package, plus the live source tree for live-source
+repo/packages/ for every package, plus the live source tree and shared recipes for live-source
 packages, plus the installed content of its declared dependencies. A package
 is stale when that record differs from the present: a build-affecting config
 change, changed source content, or changed dependency outputs. Mtimes are
@@ -22,6 +22,14 @@ STAMP_NAME = ".plume-stamp"
 DependencyIdentities = dict[str, dict[str, str] | None]
 
 
+def file_digest(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def output_identity(path: str) -> dict[str, str] | None:
     """Hash installed content without caching outputs that can change during this build."""
     if not os.path.isdir(path):
@@ -37,11 +45,7 @@ def output_identity(path: str) -> dict[str, str] | None:
             if stat.S_ISLNK(mode):
                 content = os.readlink(member)
             elif stat.S_ISREG(mode):
-                digest = hashlib.sha256()
-                with open(member, "rb") as stream:
-                    for chunk in iter(lambda: stream.read(65536), b""):
-                        digest.update(chunk)
-                content = digest.hexdigest()
+                content = file_digest(member)
             elif stat.S_ISDIR(mode):
                 content = "directory"
             else:
@@ -51,22 +55,13 @@ def output_identity(path: str) -> dict[str, str] | None:
     return entries or None
 
 
-def recorded_build_hash(stamp_path):
-    """Return the successful build identity, or None for missing/legacy damage."""
+def read_stamp(path):
     try:
-        with open(stamp_path, encoding="utf-8") as stream:
-            return json.load(stream).get("config")
-    except (OSError, ValueError, AttributeError):
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
         return None
-
-
-def recorded_dependencies(stamp_path) -> DependencyIdentities:
-    try:
-        with open(stamp_path, encoding="utf-8") as stream:
-            dependencies = json.load(stream).get("dependencies", {})
-        return dependencies if isinstance(dependencies, dict) else {}
-    except (OSError, ValueError, AttributeError):
-        return {}
 
 
 @functools.cache
@@ -81,24 +76,17 @@ def _tree_hashes(source_path: str) -> dict[str, str]:
     for root, _dirs, files in os.walk(source_path):
         for name in files:
             path = os.path.join(root, name)
-            h = hashlib.sha256()
             try:
-                with open(path, "rb") as f:
-                    for chunk in iter(lambda: f.read(65536), b""):
-                        h.update(chunk)
+                hashes[os.path.relpath(path, source_path)] = file_digest(path)[:16]
             except OSError:
                 continue  # vanished between walk and read (editor temp files)
-            hashes[os.path.relpath(path, source_path)] = h.hexdigest()[:16]
     return hashes
 
 
 def _current_files(source_paths) -> dict[str, str]:
     """Merged input hashes across all trees, keyed by absolute path."""
-    files = {}
-    for source_path in source_paths:
-        for rel, digest in _tree_hashes(source_path).items():
-            files[os.path.join(source_path, rel)] = digest
-    return files
+    return {os.path.join(root, rel): digest
+            for root in source_paths for rel, digest in _tree_hashes(root).items()}
 
 
 def is_stale(stamp_path: str, build_hash: str, source_paths: list[str] = (),
@@ -107,10 +95,8 @@ def is_stale(stamp_path: str, build_hash: str, source_paths: list[str] = (),
     if not os.path.exists(stamp_path):
         return "never built"
 
-    try:
-        with open(stamp_path, "r", encoding="utf-8") as f:
-            recorded = json.load(f)
-    except (json.JSONDecodeError, OSError):
+    recorded = read_stamp(stamp_path)
+    if recorded is None:
         return "stamp unreadable"
 
     if recorded.get("config") != build_hash:

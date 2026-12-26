@@ -3,17 +3,14 @@
 # instrumentation is its own build mode (ASan/fuzzer/TSan don't co-instrument). Build tool: stays on
 # the host, not installed into the sysroot.
 
-.PHONY: pkg_get_source pkg_configure pkg_build pkg_install
+CUSTOM_BUILD := yes
+include $(FILESDIR)/../../shared/live.mk
 
 KSRC   := $(LIVE_SOURCES)/sys/kernel
 ELFSRC := $(LIVE_SOURCES)/lib/elf
 OBJDIR := $(BUILD_DIR)/obj/test/kernel-fuzz
-FUZZ_DEMANGLE := $(OBJDIR)/fuzz-demangle
-FUZZ_FMT      := $(OBJDIR)/fuzz-fmt
-FUZZ_JSON     := $(OBJDIR)/fuzz-json
-FUZZ_ELF      := $(OBJDIR)/fuzz-elf
-FUZZ_RBTREE   := $(OBJDIR)/fuzz-rbtree
-FUZZ_ELF_LOADER := $(OBJDIR)/fuzz-elf-loader
+FUZZERS := demangle fmt json elf elf-loader rbtree
+FUZZ_SRC := $(KSRC)/tests/fuzz
 
 INC_KERNEL := -I $(ELFSRC)/include -I $(KSRC)/includes/std -I $(KSRC)/includes
 
@@ -28,53 +25,17 @@ FLAGS := -std=c++20 -g -O1 -ffreestanding -nostdinc++ -fno-builtin -fno-exceptio
 # LLVM's libFuzzer-instrumented Mach-O objects (invalid r_symbolnum).
 HOST_LINK_FLAGS := -fuse-ld=lld
 
-DEMANGLE_SRCS := $(KSRC)/crash/demangle.cpp $(KSRC)/tests/fuzz/demangle_fuzz.cpp
-DEMANGLE_OBJS := $(addprefix $(OBJDIR)/,$(addsuffix .o,$(basename $(notdir $(DEMANGLE_SRCS)))))
-
-pkg_get_source:
-	@true
-
-pkg_configure:
-	@true
+fuzz = $(CXX) $(FLAGS) $(INC_KERNEL) $(HOST_LINK_FLAGS)
 
 pkg_build:
-	@echo "[plume] Building fuzzers (demangle, fmt, json)"
 	mkdir -p $(OBJDIR)
-	@for src in $(DEMANGLE_SRCS); do \
-		obj=$(OBJDIR)/$$(basename $$src .cpp).o; \
-		echo "  CXX (fuzz) $$src"; \
-		$(CXX) $(FLAGS) $(INC_KERNEL) -c $$src -o $$obj || exit 1; \
-	done
-	$(CXX) $(SAN) $(HOST_LINK_FLAGS) $(DEMANGLE_OBJS) -o $(FUZZ_DEMANGLE)
-	# stdlib.o supplies itoa for the formatter.
-	$(CXX) $(FLAGS) $(INC_KERNEL) -c $(KSRC)/core/std/stdlib.cpp -o $(OBJDIR)/stdlib.o
-	@echo "  CXX (fuzz) $(KSRC)/tests/fuzz/fmt_fuzz.cpp"
-	$(CXX) $(FLAGS) $(INC_KERNEL) -c $(KSRC)/tests/fuzz/fmt_fuzz.cpp -o $(OBJDIR)/fmt_fuzz.o
-	$(CXX) $(SAN) $(HOST_LINK_FLAGS) $(OBJDIR)/fmt_fuzz.o $(OBJDIR)/stdlib.o -o $(FUZZ_FMT)
-	@echo "  CXX (fuzz) $(KSRC)/tests/fuzz/json_escape_fuzz.cpp"
-	$(CXX) $(FLAGS) $(INC_KERNEL) -c $(KSRC)/tests/fuzz/json_escape_fuzz.cpp -o $(OBJDIR)/json_escape_fuzz.o
-	$(CXX) $(SAN) $(HOST_LINK_FLAGS) $(OBJDIR)/json_escape_fuzz.o -o $(FUZZ_JSON)
-	# ELF parser lives in symbols.cpp (pure logic, no hardware deps); link it in for the parser under test.
-	@echo "  CXX (fuzz) $(KSRC)/tests/fuzz/elf_symbols_fuzz.cpp"
-	$(CXX) $(FLAGS) $(INC_KERNEL) -c $(KSRC)/tests/fuzz/elf_symbols_fuzz.cpp -o $(OBJDIR)/elf_symbols_fuzz.o
-	$(CXX) $(FLAGS) $(INC_KERNEL) -c $(KSRC)/crash/symbols.cpp -o $(OBJDIR)/symbols.o
-	$(CXX) $(SAN) $(HOST_LINK_FLAGS) $(OBJDIR)/elf_symbols_fuzz.o $(OBJDIR)/symbols.o -o $(FUZZ_ELF)
-	# The loader's parse half is its own translation unit precisely so it links without the VMM.
-	@echo "  CXX (fuzz) $(ELFSRC)/tests/elf_loader_fuzz.cpp"
-	$(CXX) $(FLAGS) $(INC_KERNEL) -c $(ELFSRC)/tests/elf_loader_fuzz.cpp -o $(OBJDIR)/elf_loader_fuzz.o
-	$(CXX) $(FLAGS) $(INC_KERNEL) -c $(ELFSRC)/parse.cpp -o $(OBJDIR)/elf_parse.o
-	$(CXX) $(SAN) $(HOST_LINK_FLAGS) $(OBJDIR)/elf_loader_fuzz.o $(OBJDIR)/elf_parse.o -o $(FUZZ_ELF_LOADER)
-	# rb_tree is header-only (intrusive, no allocation), so the fuzzer is self-contained.
-	@echo "  CXX (fuzz) $(KSRC)/tests/fuzz/rb_tree_fuzz.cpp"
-	$(CXX) $(FLAGS) $(INC_KERNEL) -c $(KSRC)/tests/fuzz/rb_tree_fuzz.cpp -o $(OBJDIR)/rb_tree_fuzz.o
-	$(CXX) $(SAN) $(HOST_LINK_FLAGS) $(OBJDIR)/rb_tree_fuzz.o -o $(FUZZ_RBTREE)
+	$(fuzz) $(FUZZ_SRC)/demangle_fuzz.cpp $(KSRC)/crash/demangle.cpp -o $(OBJDIR)/fuzz-demangle
+	$(fuzz) $(FUZZ_SRC)/fmt_fuzz.cpp $(KSRC)/core/std/stdlib.cpp -o $(OBJDIR)/fuzz-fmt
+	$(fuzz) $(FUZZ_SRC)/json_escape_fuzz.cpp -o $(OBJDIR)/fuzz-json
+	$(fuzz) $(FUZZ_SRC)/elf_symbols_fuzz.cpp $(KSRC)/crash/symbols.cpp -o $(OBJDIR)/fuzz-elf
+	$(fuzz) $(ELFSRC)/tests/elf_loader_fuzz.cpp $(ELFSRC)/parse.cpp -o $(OBJDIR)/fuzz-elf-loader
+	$(fuzz) $(FUZZ_SRC)/rb_tree_fuzz.cpp -o $(OBJDIR)/fuzz-rbtree
 
 pkg_install:
-	@echo "[plume] Installing fuzzers"
 	mkdir -p $(TOOL_INSTALL)/kernel-fuzz
-	cp $(FUZZ_DEMANGLE) $(TOOL_INSTALL)/kernel-fuzz/fuzz-demangle
-	cp $(FUZZ_FMT) $(TOOL_INSTALL)/kernel-fuzz/fuzz-fmt
-	cp $(FUZZ_JSON) $(TOOL_INSTALL)/kernel-fuzz/fuzz-json
-	cp $(FUZZ_ELF) $(TOOL_INSTALL)/kernel-fuzz/fuzz-elf
-	cp $(FUZZ_ELF_LOADER) $(TOOL_INSTALL)/kernel-fuzz/fuzz-elf-loader
-	cp $(FUZZ_RBTREE) $(TOOL_INSTALL)/kernel-fuzz/fuzz-rbtree
+	cp $(addprefix $(OBJDIR)/fuzz-,$(FUZZERS)) $(TOOL_INSTALL)/kernel-fuzz/

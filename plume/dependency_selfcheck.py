@@ -12,22 +12,16 @@ import time
 import yaml
 
 from plume.builder import build_needed, build_package, orchestrate
-from plume.config import Config
+from plume.selfcheck import project_config
 from plume.env import get_build_env
 from plume.repository import load_packages
 from plume.stamp import STAMP_NAME, _tree_hashes
 
 
 def _fixture(root):
-    config_path = root / "repo/config/x86_64.yaml"
-    config_path.parent.mkdir(parents=True)
-    config_path.write_text(yaml.safe_dump({"config": {
-        "arch": "x86_64", "cc": shutil.which("clang"), "cxx": shutil.which("clang++"),
-        "ar": shutil.which("llvm-ar") or shutil.which("ar"), "make": shutil.which("gmake") or shutil.which("make"),
-        "build_dir": "./build/x86_64", "tmp_path": "./build/x86_64/tmp",
-        "sysroot": "./build/x86_64/sysroot", "tools_path": "./build/tools",
-        "source_dir": "./src", "repo_path": "./repo",
-    }}))
+    config = project_config(root, cc=shutil.which("clang"), cxx=shutil.which("clang++"),
+                            ar=shutil.which("llvm-ar") or shutil.which("ar"),
+                            make=shutil.which("gmake") or shutil.which("make"))
     manifest = {
         "lib/value": {"supports_live_sources": True, "live_source_path": "lib/value"},
         "sys/app": {"supports_live_sources": True, "live_source_path": "sys/app",
@@ -60,7 +54,7 @@ def _fixture(root):
         '\t$(CC) -MMD -MP -I$(SYSROOT)/usr/include -c $< -o $@\n'
         '$(OBJ_DIR)/app: $(OBJ_DIR)/main.o $(SYSROOT)/usr/lib/libvalue.a\n\t$(CC) $^ -o $@\n'
         '-include $(OBJ_DIR)/main.d\n')
-    return Config(config_path), load_packages(manifest_path, arch="x86_64")
+    return config, load_packages(manifest_path, arch="x86_64")
 
 
 def _build(config, packages, *, targets=None, **kwargs):
@@ -90,54 +84,37 @@ def _age_initial_build(root):
                 os.utime(path, ns=(timestamp, timestamp))
 
 
-def _check_dependency_relink(root, jobs):
+def _check_dependency_relink(root, jobs, *, tied=False):
     config, packages = _built_fixture(root, jobs=jobs)
-    app = packages[1]
+    library, app = packages
     executable = Path(config.get("sysroot")) / "usr/bin/app"
     assert subprocess.run([executable]).returncode == 1
-    _age_initial_build(root)
-    obj = Path(get_build_env(config, app)["OBJ_DIR"]) / "main.o"
-    previous_object = _snapshot(obj)
+    if not tied:
+        _age_initial_build(root)
+    objdir = Path(get_build_env(config, app)["OBJ_DIR"])
+    previous = _snapshot(objdir / "main.o")
     (root / "src/lib/value/value.c").write_text("int value(void) { return 2; }\n")
+    if tied:
+        # Rebuild the archive first and exactly tie its timestamp to the existing executable.
+        env = get_build_env(config, library)
+        recipe = Path(env["FILESDIR"]) / "Makefile"
+        recipe.write_text(recipe.read_text().replace('$(MAKE) -C', '$(MAKE) -B -C'))
+        _tree_hashes.cache_clear()
+        with redirect_stdout(io.StringIO()):
+            ok, _ = build_package(config, library)
+        assert ok
+        timestamp = (objdir / "app").stat().st_mtime_ns
+        os.utime(Path(env["D"]) / "usr/lib/libvalue.a", ns=(timestamp, timestamp))
     _build(config, packages, jobs=jobs)
     assert subprocess.run([executable]).returncode == 2, "unchanged consumer did not relink changed library"
-    assert _snapshot(obj) == previous_object, "dependency change discarded consumer object"
+    assert _snapshot(objdir / "main.o") == previous, "dependency change discarded consumer object"
     assert build_needed(config, app) is None, "successful consumer rebuild remained stale"
 
 
-def check_dependency_relink_serial(root):
-    _check_dependency_relink(root, 1)
-
-
-def check_dependency_relink_parallel(root):
-    _check_dependency_relink(root, 2)
-
-
-def check_equal_timestamp_dependency_relinks_without_recompiling(root):
-    config, packages = _built_fixture(root)
-    library, app = packages
-    env = get_build_env(config, app)
-    executable = Path(config.get("sysroot")) / "usr/bin/app"
-    obj = Path(env["OBJ_DIR"]) / "main.o"
-    previous = _snapshot(obj)
-    library_env = get_build_env(config, library)
-    # Produce changed content, then reproduce a tied prerequisite timestamp deterministically.
-    source = root / "src/lib/value/value.c"
-    source.write_text("int value(void) { return 2; }\n")
-    recipe = Path(library_env["FILESDIR"]) / "Makefile"
-    recipe.write_text(recipe.read_text().replace('$(MAKE) -C', '$(MAKE) -B -C'))
-    _tree_hashes.cache_clear()
-    with redirect_stdout(io.StringIO()):
-        ok, _ = build_package(config, library)
-    assert ok
-    archive = Path(library_env["D"]) / "usr/lib/libvalue.a"
-    linked = Path(env["OBJ_DIR"]) / "app"
-    timestamp = linked.stat().st_mtime_ns
-    os.utime(archive, ns=(timestamp, timestamp))
-    _build(config, packages, jobs=2)
-    assert subprocess.run([executable]).returncode == 2, "equal-timestamp archive did not trigger relink"
-    assert _snapshot(obj) == previous, "equal-timestamp relink recompiled consumer"
-    assert build_needed(config, app) is None
+def check_dependency_relink(root):
+    _check_dependency_relink(root / "serial", 1)
+    _check_dependency_relink(root / "parallel", 2)
+    _check_dependency_relink(root / "tied", 2, tied=True)
 
 
 def check_direct_build_rejects_unavailable_dependency(root):
@@ -216,23 +193,16 @@ def check_legacy_consumer_stamp_rebuilds_once(root):
     library, app = packages
     stamp = Path(get_build_env(config, app)["WORKDIR"]) / STAMP_NAME
     record = json.loads(stamp.read_text())
+    for invalid in (None, [], "damaged"):
+        record["dependencies"] = invalid
+        stamp.write_text(json.dumps(record))
+        assert build_needed(config, app) is not None, "malformed dependency stamp was trusted"
     del record["dependencies"]
     stamp.write_text(json.dumps(record))
     assert build_needed(config, app) is not None, "legacy consumer stamp omitted dependency migration"
     assert build_needed(config, library) is None, "dependency-free package was unnecessarily invalidated"
     _build(config, packages)
     assert build_needed(config, app) is None
-
-
-def check_malformed_dependency_record_rebuilds(root):
-    config, packages = _built_fixture(root)
-    app = packages[1]
-    stamp = Path(get_build_env(config, app)["WORKDIR"]) / STAMP_NAME
-    record = json.loads(stamp.read_text())
-    for invalid in (None, [], "damaged"):
-        record["dependencies"] = invalid
-        stamp.write_text(json.dumps(record))
-        assert build_needed(config, app) is not None, "malformed dependency stamp was trusted"
 
 
 def check_failed_dependency_does_not_publish_consumer(root):

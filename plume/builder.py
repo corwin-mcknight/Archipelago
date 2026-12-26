@@ -17,6 +17,7 @@ import sys
 import time
 import tempfile
 from collections import deque
+from pathlib import Path
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 
@@ -25,9 +26,8 @@ from plume.output import bold, green, red, cyan, dim, fmt_duration, fmt_reason, 
 from plume.package import Package
 from plume.env import get_build_env
 from plume.repository import load_packages
-from plume.stamp import (DependencyIdentities, STAMP_NAME, is_stale, output_identity, recorded_build_hash,
-                         recorded_dependencies, update as update_stamp)
-from plume.toolchain import build_identity
+from plume.stamp import STAMP_NAME, is_stale, output_identity, read_stamp, update as update_stamp
+from plume.toolchain import build_identity, source_paths
 from plume.universe import create_build_sorter, expand_with_deps
 
 
@@ -39,23 +39,14 @@ STAGES = [
 ]
 
 
-def _source_paths(config: Config, package: Package) -> list[str]:
-    """Input trees whose content decides staleness: the package's own files,
-    plus the live source tree for live-source packages."""
-    env = get_build_env(config, package)
-    paths = [env["FILESDIR"]]
-    if package.supports_live_sources and package.live_source_path:
-        paths.append(env["LIVE_SOURCES"])
-    return paths
+def _output_dir(env, package):
+    return os.path.join(env["TOOL_INSTALL"], package.name) if package.is_build_tool else env["D"]
 
 
 def _stamp_path(config: Config, package: Package) -> str:
     env = get_build_env(config, package)
-    # The installed native binary and its stamp must have the same ownership:
-    # a per-target stamp cannot vouch for a shared build/tools executable.
-    if package.is_build_tool:
-        return os.path.join(env["TOOL_INSTALL"], package.name, STAMP_NAME)
-    return os.path.join(env["WORKDIR"], STAMP_NAME)
+    root = _output_dir(env, package) if package.is_build_tool else env["WORKDIR"]
+    return os.path.join(root, STAMP_NAME)
 
 
 def _dependency_packages(config: Config, package: Package) -> list[Package]:
@@ -67,34 +58,23 @@ def _dependency_packages(config: Config, package: Package) -> list[Package]:
     return [by_name[name] for name in package.dependencies]
 
 
-def _dependency_key(dependency: Package) -> str:
-    return dependency.full_name if dependency.is_build_tool else dependency.qualified_name
-
-
-def _dependency_identities(config: Config, package: Package) -> DependencyIdentities:
+def _dependency_inputs(config, package, previous=None):
+    """Read current dependency content once, optionally collecting changed Make inputs."""
     identities = {}
-    for dependency in _dependency_packages(config, package):
-        env = get_build_env(config, dependency)
-        output = os.path.join(env["TOOL_INSTALL"], dependency.name) if dependency.is_build_tool else env["D"]
-        identity = output_identity(output) if recorded_build_hash(_stamp_path(config, dependency)) else None
-        identities[_dependency_key(dependency)] = identity
-    return identities
-
-
-def _changed_dependency_paths(config: Config, package: Package, current: DependencyIdentities) -> list[str]:
-    previous = recorded_dependencies(_stamp_path(config, package))
-    paths = set()
-    for dependency in _dependency_packages(config, package):
-        key = _dependency_key(dependency)
-        old = previous.get(key) or {}
-        if not isinstance(old, dict):
-            old = {}
-        env = get_build_env(config, dependency)
-        root = os.path.join(env["TOOL_INSTALL"], dependency.name) if dependency.is_build_tool else env["SYSROOT"]
-        for rel, identity in (current[key] or {}).items():
-            if identity != old.get(rel):
-                paths.add(os.path.join(root, rel))
-    return sorted(paths)
+    changed = set()
+    for dep in _dependency_packages(config, package):
+        env = get_build_env(config, dep)
+        key = dep.full_name if dep.is_build_tool else dep.qualified_name
+        output = _output_dir(env, dep)
+        stamp = read_stamp(_stamp_path(config, dep))
+        identity = output_identity(output) if stamp and stamp.get("config") else None
+        identities[key] = identity
+        if previous is not None and identity:
+            old = previous.get(key)
+            root = output if dep.is_build_tool else env["SYSROOT"]
+            changed.update(os.path.join(root, rel) for rel, digest in identity.items()
+                           if not isinstance(old, dict) or old.get(rel) != digest)
+    return identities, sorted(changed)
 
 
 def _make_path(path: str) -> str:
@@ -105,19 +85,12 @@ def _make_path(path: str) -> str:
 
 def build_needed(config: Config, package: Package) -> str | None:
     """Return why the package needs a (re)build, or None if its build is fresh."""
-    env = get_build_env(config, package)
-    d = env["D"]
-
-    has_output = os.path.isdir(d) and bool(os.listdir(d))
-    # Build tools install to TOOL_INSTALL, not $D
-    if package.is_build_tool:
-        pkg_tool_dir = os.path.join(env.get("TOOL_INSTALL", ""), package.name)
-        has_output = os.path.isdir(pkg_tool_dir) and any(name != STAMP_NAME for name in os.listdir(pkg_tool_dir))
-    if not has_output:
+    output = _output_dir(get_build_env(config, package), package)
+    if not os.path.isdir(output) or not any(name != STAMP_NAME for name in os.listdir(output)):
         return "never built"
-
-    return is_stale(_stamp_path(config, package), build_identity(config, package), _source_paths(config, package),
-                    _dependency_identities(config, package))
+    dependencies, _ = _dependency_inputs(config, package)
+    return is_stale(_stamp_path(config, package), build_identity(config, package),
+                    list(source_paths(config, package)), dependencies)
 
 
 def build_log_path(config: Config, package: Package) -> str:
@@ -133,13 +106,15 @@ def build_package(config: Config, package: Package, verbose: bool = False) -> tu
     """
     env = get_build_env(config, package)
     identity = build_identity(config, package)
-    dependencies = _dependency_identities(config, package)
+    stamp = _stamp_path(config, package)
+    previous = read_stamp(stamp) or {}
+    recorded = previous.get("dependencies")
+    dependencies, changed_paths = _dependency_inputs(config, package, recorded if isinstance(recorded, dict) else {})
     if any(value is None for value in dependencies.values()):
         break_line()
         print(f"  {red('error')}: unavailable dependencies for {package}")
         return False, 0.0
-    changed_paths = _changed_dependency_paths(config, package, dependencies)
-    if recorded_build_hash(_stamp_path(config, package)) != identity:
+    if previous.get("config") != identity:
         # Rerunning Make alone does not invalidate objects when command flags,
         # tool binaries, or host ABI change. Purge only this package's object
         # tree; content-only source changes retain normal .d incrementality.
@@ -149,10 +124,7 @@ def build_package(config: Config, package: Package, verbose: bool = False) -> tu
     # The previous success no longer describes staging once rebuilding starts.
     # Invalidate it first: a failed install followed by a source revert must
     # rebuild, even when the failed stage left nonempty partial output behind.
-    try:
-        os.remove(_stamp_path(config, package))
-    except FileNotFoundError:
-        pass
+    Path(stamp).unlink(missing_ok=True)
 
     # Reinstall into an empty staging tree even for incremental rebuilds.
     # Otherwise renamed or removed outputs survive sysroot recomposition
@@ -184,19 +156,17 @@ def build_package(config: Config, package: Package, verbose: bool = False) -> tu
         if verbose:
             log.write("(output streamed to console; rerun without --verbose to capture)\n")
         for stage, label in STAGES:
-            ok, _ = _run_stage(stage, label, makefile, env, verbose, log)
-            if not ok:
+            if not _run_stage(stage, label, makefile, env, verbose, log):
                 print(f"  {dim(f'full log: {log_path}')}")
                 return False, time.monotonic() - pkg_start
 
     # Record the inputs so a config or source change triggers a rebuild.
-    update_stamp(_stamp_path(config, package), identity, _source_paths(config, package), dependencies)
+    update_stamp(stamp, identity, source_paths(config, package), dependencies)
 
     return True, time.monotonic() - pkg_start
 
 
-def _run_stage(stage: str, label: str, makefile: str, env: dict, verbose: bool, log=None) -> tuple[bool, float]:
-    """Run a single Make stage, printing a status row. Returns (success, elapsed)."""
+def _run_stage(stage, label, makefile, env, verbose, log) -> bool:
     capture = {} if verbose else {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "text": True}
     t0 = time.monotonic()
     result = subprocess.run(
@@ -206,24 +176,18 @@ def _run_stage(stage: str, label: str, makefile: str, env: dict, verbose: bool, 
     elapsed = time.monotonic() - t0
     ok = result.returncode == 0
 
-    if log is not None:
-        log.write(f"### {stage} ({'ok' if ok else 'FAILED'})\n")
-        if result.stdout:
-            log.write(result.stdout)
-        log.flush()
-    row = f"  {label:<22}"
-
-    if ok:
-        # Quiet mode prints one line per package (in the caller), not per stage.
-        if verbose:
-            print(f"{row}  {green('✓')}  {dim(fmt_duration(elapsed))}")
-    else:
+    log.write(f"### {stage} ({'ok' if ok else 'FAILED'})\n")
+    if result.stdout:
+        log.write(result.stdout)
+    log.flush()
+    if not ok:
         break_line()
-        print(f"{row}  {red('✗')}  FAILED")
-        if not verbose and result.stdout:
+        print(f"  {label:<22}  {red('✗')}  FAILED")
+        if result.stdout:
             print(result.stdout, end="")
-
-    return ok, elapsed
+    elif verbose:
+        print(f"  {label:<22}  {green('✓')}  {dim(fmt_duration(elapsed))}")
+    return ok
 
 
 def sysroot_stamp_path(config: Config) -> str:

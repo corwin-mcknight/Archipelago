@@ -10,7 +10,8 @@
 #   group B (harness) -- ordinary host C++; uses libc (fork/wait/longjmp/stdio). Compiled WITHOUT the
 #     kernel <std> include path so its <cstdio>/<cstdlib> resolve to the system headers.
 
-.PHONY: pkg_get_source pkg_configure pkg_build pkg_install
+CUSTOM_BUILD := yes
+include $(FILESDIR)/../../shared/live.mk
 
 KSRC    := $(LIVE_SOURCES)/sys/kernel
 ELFSRC  := $(LIVE_SOURCES)/lib/elf
@@ -70,12 +71,6 @@ SUPPORT_SRCS := $(KSRC)/core/std/stdlib.cpp $(KSRC)/obj/object.cpp $(KSRC)/obj/h
 
 AMP_SRCS := $(HOSTED_SRCS) $(SUPPORT_SRCS)
 AMP_OBJS := $(addprefix $(OBJDIR)/,$(addsuffix .o,$(basename $(notdir $(AMP_SRCS)))))
-
-pkg_get_source:
-	@true
-
-pkg_configure:
-	@true
 
 pkg_build:
 	@echo "[plume] Building host test runner"

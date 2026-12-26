@@ -2,7 +2,8 @@
 # runner and the fuzzer because TSan cannot co-instrument with ASan or libFuzzer. Build tool: stays
 # on the host, not installed into the sysroot.
 
-.PHONY: pkg_get_source pkg_configure pkg_build pkg_install
+CUSTOM_BUILD := yes
+include $(FILESDIR)/../../shared/live.mk
 
 KSRC   := $(LIVE_SOURCES)
 OBJDIR := $(BUILD_DIR)/obj/test/kernel-tsan
@@ -26,22 +27,11 @@ else
 HOST_LINK_FLAGS := -fuse-ld=lld
 endif
 
-pkg_get_source:
-	@true
-
-pkg_configure:
-	@true
-
 pkg_build:
-	@echo "[plume] Building TSan stress harnesses (atomic, log_ring)"
 	mkdir -p $(OBJDIR)
-	$(CXX) $(FLAGS) $(INC_KERNEL) -c $(KSRC)/tests/tsan/atomic_tsan.cpp -o $(OBJDIR)/atomic_tsan.o
-	$(CXX) $(SAN) $(HOST_LINK_FLAGS) -lpthread $(OBJDIR)/atomic_tsan.o -o $(TSAN_ATOMIC)
-	$(CXX) $(FLAGS) $(INC_KERNEL) -c $(KSRC)/tests/tsan/log_ring_tsan.cpp -o $(OBJDIR)/log_ring_tsan.o
-	$(CXX) $(SAN) $(HOST_LINK_FLAGS) -lpthread $(OBJDIR)/log_ring_tsan.o -o $(TSAN_LOG_RING)
+	$(CXX) $(FLAGS) $(INC_KERNEL) $(HOST_LINK_FLAGS) $(KSRC)/tests/tsan/atomic_tsan.cpp -pthread -o $(TSAN_ATOMIC)
+	$(CXX) $(FLAGS) $(INC_KERNEL) $(HOST_LINK_FLAGS) $(KSRC)/tests/tsan/log_ring_tsan.cpp -pthread -o $(TSAN_LOG_RING)
 
 pkg_install:
-	@echo "[plume] Installing TSan stress harnesses"
 	mkdir -p $(TOOL_INSTALL)/kernel-tsan
-	cp $(TSAN_ATOMIC) $(TOOL_INSTALL)/kernel-tsan/tsan-atomic
-	cp $(TSAN_LOG_RING) $(TOOL_INSTALL)/kernel-tsan/tsan-log-ring
+	cp $(TSAN_ATOMIC) $(TSAN_LOG_RING) $(TOOL_INSTALL)/kernel-tsan/

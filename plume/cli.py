@@ -7,29 +7,18 @@ import shlex
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 import tempfile
 import time
 
 from plume.config import Config, is_bare_config_name
 from plume.output import bold, green, red, yellow, cyan, dim, fmt_duration, fmt_reason, break_line
-from plume.repository import load_packages
+from plume.repository import find_up, load_packages
 from plume.qemu import machine_args
+from plume.validate import validate_packages
 from plume.universe import resolve_build_order, filter_packages, expand_with_deps, reverse_deps
 from plume.builder import build_needed, build_log_path, orchestrate, sysroot_needs_compose
 from plume.image import assemble_image, assemble_sd
-
-
-def _find_up(relpath):
-    """Return *relpath* resolved against cwd or the nearest ancestor where it exists, else None."""
-    d = os.getcwd()
-    while True:
-        candidate = os.path.join(d, relpath)
-        if os.path.exists(candidate):
-            return candidate
-        parent = os.path.dirname(d)
-        if parent == d:
-            return None
-        d = parent
 
 
 def _all_targets(include_boards=False):
@@ -39,7 +28,7 @@ def _all_targets(include_boards=False):
     returned -- each already builds its own default board -- so adding a board
     does not lengthen every matrix run. `include_boards` returns the full set.
     """
-    cfg_dir = _find_up(os.path.join("repo", "config"))
+    cfg_dir = find_up(os.path.join("repo", "config"))
     if not cfg_dir:
         return []
     names = sorted(f[:-5] for f in os.listdir(cfg_dir) if f.endswith(".yaml"))
@@ -80,7 +69,7 @@ def _config_by_name(name):
     """
     if not is_bare_config_name(name):
         return None
-    return _find_up(os.path.join("repo", "config", f"{name}.yaml"))
+    return find_up(os.path.join("repo", "config", f"{name}.yaml"))
 
 
 def _find_config(override=None, arch=None):
@@ -102,26 +91,19 @@ def _find_config(override=None, arch=None):
         return path
     if "PLUME_CONFIG" in os.environ:
         return os.environ["PLUME_CONFIG"]
-    d = os.getcwd()
-    while True:
-        candidate = os.path.join(d, "default.yaml")
-        if os.path.lexists(candidate):
-            # A dangling selection symlink is an error, not a silent fallback
-            # to x86_64 -- the user selected something that no longer exists.
-            if not os.path.exists(candidate):
-                print(f"{red('plume: error')}: default.yaml is a dangling symlink: {candidate}", file=sys.stderr)
-                sys.exit(1)
-            return candidate
-        if os.path.isdir(os.path.join(d, "repo", "config")):
-            # Project root reached; never walk past it.
-            fallback = os.path.join(d, "repo", "config", "x86_64.yaml")
-            if os.path.exists(fallback):
-                return fallback
+    cwd = Path.cwd()
+    for directory in (cwd, *cwd.parents):
+        candidate = directory / "default.yaml"
+        if candidate.exists():
+            return str(candidate)
+        if candidate.is_symlink():
+            sys.exit(f"{red('plume: error')}: default.yaml is a dangling symlink: {candidate}")
+        configs = directory / "repo/config"
+        if configs.is_dir():
+            fallback = configs / "x86_64.yaml"
+            if fallback.exists():
+                return str(fallback)
             break
-        parent = os.path.dirname(d)
-        if parent == d:
-            break
-        d = parent
     print(f"{red('plume: error')}: could not find default.yaml or repo/config/x86_64.yaml", file=sys.stderr)
     sys.exit(1)
 
@@ -132,15 +114,10 @@ def _load(args):
     config = Config(config_path)
     packages_yml = os.path.join(config.get("repo_path"), "packages.yml")
 
-    import yaml
-    with open(packages_yml, "r", encoding="utf-8") as f:
-        raw_data = yaml.safe_load(f)
-
-    from plume.validate import validate_packages, validate_package_yaml
-    for w in validate_package_yaml(raw_data or {}):
-        print(f"{yellow('plume: warning')}: {w}", file=sys.stderr)
-
-    packages = load_packages(packages_yml, arch=config.get_arch(), board=config.get_board())
+    warnings = []
+    packages = load_packages(packages_yml, config.get_arch(), config.get_board(), warnings=warnings)
+    for warning in warnings:
+        print(f"{yellow('plume: warning')}: {warning}", file=sys.stderr)
 
     errors = validate_packages(config, packages)
     if errors:

@@ -1,81 +1,54 @@
 """Dependency resolution via topological sort."""
 
-import os
-from collections import deque
-
 from graphlib import TopologicalSorter
+from pathlib import Path
 
 from plume.package import Package
+from plume.repository import find_up
 
 
-def reverse_deps(targets: list[Package], all_packages: list[Package]) -> list[Package]:
-    """Return targets plus all packages that transitively depend on them.
-
-    Builds a reverse adjacency map and BFS-expands from targets.
-    """
-    # Build reverse map: dep_name -> set of packages that depend on it
-    rev: dict[str, set[str]] = {}
-    by_name = {p.full_name: p for p in all_packages}
-    for pkg in all_packages:
-        for dep_name in pkg.dependencies:
-            rev.setdefault(dep_name, set()).add(pkg.full_name)
-
-    # BFS from targets through reverse edges
-    visited: set[str] = set()
-    queue = deque(t.full_name for t in targets)
-    while queue:
-        name = queue.popleft()
-        if name in visited:
-            continue
-        visited.add(name)
-        for rdep in rev.get(name, ()):
-            if rdep not in visited:
-                queue.append(rdep)
-
-    return [by_name[n] for n in visited if n in by_name]
+def _closure(selected, edges):
+    reached = {}
+    pending = list(selected)
+    while pending:
+        pkg = pending.pop()
+        if pkg not in reached:
+            reached[pkg] = pkg
+            pending.extend(edges.get(pkg, ()))
+    return list(reached.values())
 
 
-def expand_with_deps(selected: list[Package], all_packages: list[Package]) -> list[Package]:
-    """Expand a package list to include all transitive dependencies.
-
-    Packages already in selected are kept; missing deps are pulled from all_packages.
-    """
-    by_name = {p.full_name: p for p in all_packages}
-    result = {}
-    queue = list(selected)
-    while queue:
-        pkg = queue.pop()
-        if pkg.full_name in result:
-            continue
-        result[pkg.full_name] = pkg
-        for dep_name in pkg.dependencies:
-            if dep_name not in result and dep_name in by_name:
-                queue.append(by_name[dep_name])
-    return list(result.values())
-
-
-def _build_dep_graph(packages: list[Package]) -> dict[Package, set[Package]]:
-    """Build a dependency graph suitable for TopologicalSorter."""
+def dependency_graph(packages: list[Package], *, strict=True) -> dict[Package, list[Package]]:
+    """Resolve package names once. Validation reports missing edges separately."""
     by_name = {p.full_name: p for p in packages}
     graph = {}
     for pkg in packages:
-        deps = set()
-        for dep_name in pkg.dependencies:
-            if dep_name not in by_name:
-                raise ValueError(f"Unknown dependency '{dep_name}' required by {pkg}")
-            deps.add(by_name[dep_name])
-        graph[pkg] = deps
+        if strict:
+            for name in pkg.dependencies:
+                if name not in by_name:
+                    raise ValueError(f"Unknown dependency '{name}' required by {pkg}")
+        graph[pkg] = [by_name[n] for n in pkg.dependencies if n in by_name]
     return graph
 
 
+def reverse_deps(targets: list[Package], all_packages: list[Package]) -> list[Package]:
+    reverse = {pkg: [] for pkg in all_packages}
+    for pkg, deps in dependency_graph(all_packages, strict=False).items():
+        for dep in deps:
+            reverse[dep].append(pkg)
+    return _closure(targets, reverse)
+
+
+def expand_with_deps(selected: list[Package], all_packages: list[Package]) -> list[Package]:
+    return _closure(selected, dependency_graph(all_packages, strict=False))
+
+
 def resolve_build_order(packages: list[Package]) -> list[Package]:
-    """Return packages in dependency order (dependencies first)."""
-    return list(TopologicalSorter(_build_dep_graph(packages)).static_order())
+    return list(TopologicalSorter(dependency_graph(packages)).static_order())
 
 
 def create_build_sorter(packages: list[Package]) -> TopologicalSorter:
-    """Return a prepared TopologicalSorter for level-based parallel execution."""
-    sorter = TopologicalSorter(_build_dep_graph(packages))
+    sorter = TopologicalSorter(dependency_graph(packages))
     sorter.prepare()
     return sorter
 
@@ -108,25 +81,12 @@ def filter_packages(all_packages: list[Package], requested: list[str]) -> list[P
                 raise ValueError(f"{pkg.full_name} is not available for {pkg.arch} (arches: {', '.join(pkg.arches)})")
             result.append(pkg)
 
-    # Deduplicate preserving order
-    seen = set()
-    return [p for p in result if not (p.full_name in seen or seen.add(p.full_name))]
+    return list(dict.fromkeys(result))
 
 
 def load_set(set_name: str, by_name: dict) -> list[Package]:
-    """Load a package set from repo/sets/<set_name>, walking up to the project root."""
-    d = os.getcwd()
-    while True:
-        candidate = os.path.join(d, "repo", "sets", set_name)
-        if os.path.exists(candidate):
-            set_path = candidate
-            break
-        parent = os.path.dirname(d)
-        if parent == d:
-            raise ValueError(f"Set file not found: @{set_name}")
-        d = parent
-
-    with open(set_path, "r", encoding="utf-8") as f:
-        entries = [line.strip() for line in f if line.strip()]
-
-    return [_lookup_package(e, by_name, context=set_name) for e in entries]
+    path = find_up(Path("repo/sets") / set_name)
+    if path is None:
+        raise ValueError(f"Set file not found: @{set_name}")
+    with open(path, encoding="utf-8") as entries:
+        return [_lookup_package(line.strip(), by_name, set_name) for line in entries if line.strip()]

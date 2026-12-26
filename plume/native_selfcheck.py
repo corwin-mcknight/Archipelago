@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from plume.builder import build_needed, build_package
-from plume.config import Config
+from plume.selfcheck import project_config
 from plume.env import get_build_env, package_obj_dir
 from plume.package import Package
 from plume.stamp import _tree_hashes
@@ -31,8 +31,7 @@ def _compiler(path, version="one", fail=False):
 
 
 def _fixture(root, *, tool=False, arch="x86_64", flags=""):
-    config_dir = root / "repo/config"
-    config_dir.mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True)
     compiler = root / "compiler"
     if not compiler.exists():
         _compiler(compiler)
@@ -49,16 +48,12 @@ def _fixture(root, *, tool=False, arch="x86_64", flags=""):
     (source / "Makefile").write_text('all: $(OBJ_DIR)/value.o\n'
                                     '$(OBJ_DIR)/value.o: value.cpp\n\tmkdir -p $(OBJ_DIR)\n'
                                     '\t$(CXX) $(CXXFLAGS) -c $< -o $@\n')
-    path = config_dir / f"{arch}.yaml"
-    path.write_text(f'config:\n  arch: {arch}\n  board: pc\n  cc: {compiler}\n  cxx: {compiler}\n'
-                    f'  make: {shutil.which("make")}\n  cxxflags: "{flags}"\n'
-                    f'  build_dir: ./build/{arch}\n  tmp_path: ./build/{arch}/tmp\n'
-                    f'  sysroot: ./build/{arch}/sysroot\n  tools_path: ./build/tools\n'
-                    '  source_dir: ./src\n  repo_path: ./repo\n')
+    config = project_config(root, arch, board="pc", cc=str(compiler), cxx=str(compiler),
+                            make=shutil.which("make"), cxxflags=flags)
     package = Package.parse("test/fixture", {"supports_live_sources": True,
                                             "live_source_path": "fixture", "is_build_tool": tool}, arch=arch)
     _tree_hashes.cache_clear()
-    return Config(path), package, compiler
+    return config, package, compiler
 
 
 def _build(config, package):
@@ -139,6 +134,9 @@ def check_warning_flags_trigger_actual_rebuild(root):
 
 def check_source_only_changes_preserve_unaffected_objects(root):
     config, package, _ = _fixture(root)
+    recipe = root / "repo/packages/shared/live.mk"
+    recipe.parent.mkdir()
+    recipe.write_text("MODE := first\n")
     assert _build(config, package)
     obj = Path(package_obj_dir(config, package)) / "unaffected.o"
     obj.write_text("keep me")
@@ -147,6 +145,10 @@ def check_source_only_changes_preserve_unaffected_objects(root):
     _tree_hashes.cache_clear()
     assert _build(config, package)
     assert obj.read_text() == "keep me", "source-only change discarded unrelated objects"
+    recipe.write_text("MODE := second\n")
+    _tree_hashes.cache_clear()
+    assert build_needed(config, package) and _build(config, package)
+    assert not obj.exists(), "shared Make recipe change retained stale objects"
 
 
 def check_shared_host_tool_stamp_and_coverage_mode(root):
@@ -236,17 +238,14 @@ def check_compilation_database_is_dry_and_checkout_specific(root):
     (root / "repo/packages/sys/kernel/Makefile").write_text("all:\n\t@true\n")
     (root / "repo/packages.yml").write_text('sys/kernel:\n  description: fixture\n  supports_live_sources: true\n'
                                              '  live_source_path: sys/kernel\n  varies_by: [board]\n')
-    cfg = config.config_path
-    Path(cfg).write_text(Path(cfg).read_text().replace("arch: x86_64", "arch: riscv64")
-                        .replace("board: pc", "board: jh7110") + f"  ld: {compiler}\n")
-    config = Config(cfg)
+    config = project_config(root, "riscv64", board="jh7110", cc=str(compiler), cxx=str(compiler), ld=str(compiler))
     obj = Path(config.get("build_dir")) / "obj/sys/kernel^virt"
     obj.mkdir(parents=True)
     (obj / "stale.json").write_text(json.dumps({"directory": str(source), "file": "riscv64/platforms/virt/virt.cpp",
                                                "arguments": [str(compiler), "-c", "riscv64/platforms/virt/virt.cpp"]}))
     before = {p.relative_to(root) for p in root.rglob("*") if p.is_file()}
     with redirect_stdout(io.StringIO()):
-        assert cmd_clangd(SimpleNamespace(config=cfg, arch=None)) == 0
+        assert cmd_clangd(SimpleNamespace(config=config.config_path, arch=None)) == 0
     entries = json.loads((root / "build/compile_commands.json").read_text())
     assert {Path(e["file"]).name for e in entries} == {"common.cpp", "board.cpp"}, entries
     assert all(e["directory"] == str(source) for e in entries), entries
@@ -453,6 +452,14 @@ def check_discovery_failure_preserves_boot_console(root):
     console = artifacts / "discovery/console.log"
     assert console.is_file(), "discovery failure discarded the boot console"
     assert "firmware started\nkernel boot failed" in console.read_text(), "boot diagnostic lost serial output"
+
+    qemu.write_text("""#!/bin/sh
+echo '@@HARNESS {"event":"ready"}'
+dd bs=1 count=10 >/dev/null 2>&1
+echo '@@HARNESS {"event":"test","name":"partial"}'
+""")
+    result = subprocess.run([*result.args, "--list"], capture_output=True, text=True, timeout=5)
+    assert result.returncode == 1 and "kernel exited during test discovery" in result.stderr, result
 
 
 if __name__ == "__main__":

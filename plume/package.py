@@ -4,6 +4,12 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 
+KNOWN_PACKAGE_KEYS = {
+    "description", "is_build_tool", "supports_live_sources", "live_source_path",
+    "dependencies", "arches", "varies_by",
+}
+
+
 @dataclass
 class Package:
     """Represents a single package in the repository."""
@@ -58,20 +64,8 @@ class Package:
         category, _, name = full_name.partition("/")
         if not category or not name:
             raise ValueError(f"Invalid package name: {full_name} (expected category/name)")
-        return Package(
-            full_name=full_name,
-            category=category,
-            name=name,
-            arch=arch,
-            board=board,
-            description=data.get("description", ""),
-            is_build_tool=data.get("is_build_tool", False),
-            supports_live_sources=data.get("supports_live_sources", False),
-            live_source_path=data.get("live_source_path"),
-            dependencies=data.get("dependencies", []),
-            arches=data.get("arches", []),
-            varies_by=data.get("varies_by", []),
-        )
+        options = {key: data[key] for key in KNOWN_PACKAGE_KEYS if key in data}
+        return Package(full_name, category, name, arch, board, **options)
 
     def __hash__(self):
         return hash(self.full_name)

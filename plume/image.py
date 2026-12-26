@@ -59,9 +59,13 @@ def _run_steps(steps, env, verbose):
 
 
 def assemble_iso(config: Config, verbose: bool = False):
+    return _assemble(config, _assemble_iso, verbose)
+
+
+def _assemble(config, build, *args):
     try:
         with _boot_tree(config) as root:
-            return _assemble_iso(config, root, verbose)
+            return build(config, root, *args)
     except (OSError, ValueError, tarfile.TarError) as error:
         print(f"error: cannot assemble boot image: {error}", file=sys.stderr)
         return False
@@ -85,9 +89,6 @@ def _assemble_iso(config: Config, root: str, verbose: bool):
         print("error: config has no image.efi_boot entry", file=sys.stderr)
         return False
 
-    capture = {} if verbose else {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "text": True}
-
-    # 1. Create ISO with xorriso from the boot artifacts and packed userspace.
     os.makedirs(os.path.dirname(image_output), exist_ok=True)
     xorriso_args = ["xorriso", "-as", "mkisofs"]
     if bios_boot:
@@ -101,33 +102,15 @@ def _assemble_iso(config: Config, root: str, verbose: bool):
         "--quiet",
         root, "-o", image_output,
     ]
-    result = subprocess.run(xorriso_args, **capture)
-    if result.returncode != 0:
-        print("error: xorriso failed", file=sys.stderr)
-        if not verbose and result.stdout:
-            print(result.stdout, end="")
-        return False
-
-    # 2. Install limine BIOS bootcode (host tool from boot/limine-tools)
+    steps = [xorriso_args]
     if bios_boot:
         limine_bin = os.path.join(tools_path, "limine-tools", "limine")
-        result = subprocess.run([limine_bin, "bios-install", image_output], **capture)
-        if result.returncode != 0:
-            print("error: limine bios-install failed", file=sys.stderr)
-            if not verbose and result.stdout:
-                print(result.stdout, end="")
-            return False
-
-    return True
+        steps.append([limine_bin, "bios-install", image_output])
+    return _run_steps(steps, None, verbose)
 
 
 def assemble_sd(config: Config, verbose: bool = False, output: str = None):
-    try:
-        with _boot_tree(config) as root:
-            return _assemble_sd(config, root, verbose, output)
-    except (OSError, ValueError, tarfile.TarError) as error:
-        print(f"error: cannot assemble boot image: {error}", file=sys.stderr)
-        return False
+    return _assemble(config, _assemble_sd, verbose, output)
 
 
 def _assemble_sd(config: Config, root: str, verbose: bool, output: str = None):

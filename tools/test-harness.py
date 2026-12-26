@@ -8,11 +8,12 @@ import codecs
 import io
 import json
 import os
-import queue
+import select
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 import shutil
 import subprocess
 import sys
-import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,24 +27,6 @@ import harness_protocol  # noqa: E402 -- shared @@HARNESS result schema (one sch
 
 # Outcome priority for resolving conflicts between exit-code and event outcomes.
 _OUTCOME_PRIORITY = {"error": 5, "fail": 4, "timeout": 3, "infra": 2, "skipped": 1, "pass": 0}
-
-# Prefixes recognised on the serial line, mapped to event kind.
-_EVENT_PREFIXES = (("@@HARNESS ", "harness"), ("@@TEST ", "test"))
-
-# @@CRASH_<SECTION> {json} -- multi-line crash dump. Sections: BEGIN, REG, FRAME, STACK, LOG, END.
-_CRASH_PREFIX = "@@CRASH_"
-
-
-@dataclass
-class Event:
-    kind: str  # 'harness', 'test', or 'log'
-    payload: Optional[Dict[str, Any]]
-    raw: str
-
-    @property
-    def ready(self):
-        return self.kind == "harness" and (self.payload or {}).get("event") in ("waiting", "ready")
-
 
 @dataclass
 class Crash:
@@ -69,7 +52,7 @@ class TestResult:
     reason: Optional[str] = None
     module: Optional[str] = None
     expects_crash: bool = False
-    events: List[Event] = field(default_factory=list)
+    events: List[dict] = field(default_factory=list)
     lines: List[str] = field(default_factory=list)
     crash: Optional[Crash] = None
     duration_ns: Optional[int] = None
@@ -77,8 +60,7 @@ class TestResult:
 
 
 def error_messages(events):
-    for event in events:
-        payload = event.payload or {}
+    for payload in events:
         if payload.get("event") == "error":
             message = payload.get("message") or payload.get("reason")
             if message:
@@ -92,301 +74,186 @@ class TestDescriptor:
     expects_crash: bool = False
 
 
+def parse_event(line):
+    tag, _, body = line.partition(" ")
+    crash = tag.startswith("@@CRASH_")
+    if not crash and tag not in ("@@HARNESS", "@@TEST"):
+        return None
+    try:
+        payload = json.loads(body) if body else {}
+    except json.JSONDecodeError:
+        print(f"[harness] failed to parse JSON from line: {line}", file=sys.stderr)
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if crash:
+        payload["section"] = tag.removeprefix("@@CRASH_").lower()
+    return payload
+
+
+def ready(line, event):
+    return line.startswith("@@HARNESS ") and event and event.get("event") in ("waiting", "ready")
+
+
 class HarnessError(Exception):
     pass
 
 
-class HarnessProcessExit(HarnessError):
-    def __init__(self, message: str, exit_code: Optional[int] = None) -> None:
-        super().__init__(message)
-        self.exit_code = exit_code
-
-
 class KernelHarness:
-    def __init__(self, args: argparse.Namespace) -> None:
-        self.arch = args.arch
-        self.qemu = args.qemu or f"qemu-system-{args.arch}"
-        self.iso = args.iso
-        self.memory = args.memory or (256 if args.arch == "riscv64" else 64)
-        self.boot_timeout = args.boot_timeout or (60.0 if args.arch == "riscv64" else 30.0)
-        self.extra_args = args.qemu_arg
-        self.verbose = args.verbose
-        self.firmware = args.firmware
+    """One boot, one command. Read serial data in the worker that owns the VM."""
 
-        self.proc: Optional[subprocess.Popen[str]] = None
-        self._lines: Optional[queue.Queue[Optional[str]]] = None
-        self._ready = False
-        self._protocol_enabled = False
-        self._exit_code: Optional[int] = None
-        self.console_chunks: List[str] = []
+    def __init__(self, args):
+        self.args = args
+        self.boot_timeout = args.boot_timeout or (60 if args.arch == "riscv64" else 30)
+        self.proc = None
+        self.console_chunks = []
 
-    # ------------------------------------------------------------------
-    # Process lifecycle
-    # ------------------------------------------------------------------
-    def start(self) -> None:
-        if self.proc and self.proc.poll() is None:
-            return
-        args = [
-            self.qemu,
-            "-serial", "stdio", "-display", "none", "-no-reboot",
-            "-m", str(self.memory),
-        ]
+    def start(self):
+        args = self.args
+        memory = args.memory or (256 if args.arch == "riscv64" else 64)
         try:
-            args.extend(machine_args(self.arch, self.iso, self.firmware, exit_device=True))
+            machine = machine_args(args.arch, args.iso, args.firmware, exit_device=True)
         except ValueError as exc:
             raise HarnessError(str(exc)) from exc
-        args.extend(self.extra_args)
-        if self.verbose:
-            print(f"[harness] launching: {' '.join(args)}")
-        self._lines = queue.Queue()
-        self.proc = subprocess.Popen(
-            args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, bufsize=1, universal_newlines=True,
-        )
-        self._ready = False
-        self._protocol_enabled = False
-        self._exit_code = None
-        self.console_chunks = []
-        threading.Thread(target=self._reader_loop, daemon=True).start()
-        self.wait_for_prompt(self.boot_timeout)
+        cmd = [args.qemu or f"qemu-system-{args.arch}", "-serial", "stdio", "-display", "none",
+               "-no-reboot", "-m", str(memory), *machine, *args.qemu_arg]
+        if args.verbose:
+            print(f"[harness] launching: {' '.join(cmd)}")
+        self.console_chunks.clear()
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), True)
+        self.pending = ""
+        self.eof = False
+        self._handshake(time.monotonic() + self.boot_timeout)
 
-    def stop(self) -> None:
-        if not self.proc:
-            return
-        if self.proc.poll() is None:
-            try:
-                self.proc.terminate()
-                self.proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-        self.proc = None
-        self._ready = False
-        self._lines = None
+    def stop(self):
+        if self.proc:
+            with self.proc as proc:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            self.proc = None
 
-    def restart(self) -> None:
+    def restart(self):
         self.stop()
         self.start()
 
-    # ------------------------------------------------------------------
-    # Serial handling
-    # ------------------------------------------------------------------
-    def _reader_loop(self) -> None:
-        assert self.proc is not None and self.proc.stdout is not None and self._lines is not None
-        lines = self._lines  # capture: stop() may null self._lines during teardown
-        proc = self.proc
-        console = self.console_chunks
-        decoder = io.IncrementalNewlineDecoder(
-            codecs.getincrementaldecoder(proc.stdout.encoding)(errors="replace"), translate=True,
-        )
-        pending = ""
-        # Firmware prompts need not end in a newline. Capture pipe chunks as
-        # they arrive, while keeping complete lines for the harness protocol.
-        while True:
-            raw = proc.stdout.buffer.read1(4096)
-            chunk = decoder.decode(raw, final=not raw)
-            console.append(chunk)
-            pending += chunk
-            parts = pending.split("\n")
-            for line in parts[:-1]:
-                lines.put(line)
-            pending = parts[-1]
-            if not raw:
-                if pending:
-                    lines.put(pending)
-                break
-        self._exit_code = proc.poll()
-        lines.put(None)
+    def _line(self, deadline):
+        # Keep partial firmware prompts for diagnostics, even across split CRLF or UTF-8.
+        while "\n" not in self.pending and not self.eof:
+            remaining = deadline - time.monotonic()
+            pipe = self.proc.stdout
+            if remaining <= 0 or not select.select([pipe], [], [], remaining)[0]:
+                raise TimeoutError("timed out waiting for serial output")
+            data = os.read(pipe.fileno(), 16384)
+            self.eof = not data
+            text = self.decoder.decode(data, final=self.eof)
+            self.console_chunks.append(text)
+            self.pending += text
+        if not self.pending:
+            raise EOFError("kernel process exited unexpectedly")
+        line, _, self.pending = self.pending.partition("\n")
+        return line
 
-    def _next_line(self, deadline: Optional[float]) -> str:
-        assert self._lines is not None
-        remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
-        if remaining is not None and remaining <= 0.0:
-            raise HarnessError("timed out waiting for serial output")
-        try:
-            item = self._lines.get(timeout=remaining)
-        except queue.Empty:
-            raise HarnessError("timed out waiting for serial output")
-        if item is None:
-            raise HarnessProcessExit("kernel process exited unexpectedly", self._exit_code)
-        return item.rstrip("\r")
-
-    def _parse_line(self, line: str) -> Event:
-        for prefix, kind in _EVENT_PREFIXES:
-            if line.startswith(prefix):
-                try:
-                    return Event(kind=kind, payload=json.loads(line[len(prefix):]), raw=line)
-                except json.JSONDecodeError:
-                    sys.stderr.write(f"[harness] failed to parse JSON from line: {line}\n")
-                    break
-        if line.startswith(_CRASH_PREFIX):
-            space = line.find(" ", len(_CRASH_PREFIX))
-            section = line[len(_CRASH_PREFIX):space if space > 0 else len(line)].lower()
-            payload: Dict[str, Any] = {"section": section}
-            if space > 0:
-                try:
-                    payload.update(json.loads(line[space + 1:]))
-                except json.JSONDecodeError:
-                    sys.stderr.write(f"[harness] failed to parse crash JSON: {line}\n")
-            return Event(kind="crash", payload=payload, raw=line)
-        return Event(kind="log", payload=None, raw=line)
-
-    def _next_event(self, deadline: Optional[float]) -> Event:
-        event = self._parse_line(self._next_line(deadline))
-        if self.verbose and event.kind != "log":
-            sys.stdout.write(f"[harness] event: {event.raw}\n")
-        return event
-
-    # ------------------------------------------------------------------
-    # Protocol helpers
-    # ------------------------------------------------------------------
-    def wait_for_prompt(self, timeout: float) -> None:
-        if self._ready:
-            return
-        deadline = time.monotonic() + timeout
-        if not self._protocol_enabled:
-            self._enable_protocol(deadline)
-        else:
-            self._wait_for_ready(deadline)
-
-    def _enable_protocol(self, deadline: float) -> None:
-        settle_timeout = 0.5
-        seen_output = False
-        while True:
-            inner_deadline = min(deadline, time.monotonic() + settle_timeout) if seen_output else deadline
-            try:
-                line = self._next_line(inner_deadline)
-                seen_output = True
-            except HarnessProcessExit:
-                raise
-            except HarnessError:
-                if seen_output:
-                    break
-                raise HarnessError("timed out waiting for shell prompt")
-            event = self._parse_line(line)
-            if event.ready:
-                self._ready = True
-                self._protocol_enabled = True
-                return
-
-        assert self.proc is not None and self.proc.stdin is not None
-        # The settle heuristic can fire during a firmware pause (EDK2's 5-second
-        # ESC window on riscv64), in which case the firmware eats the command
-        # before the kernel shell exists. Resend on a generous interval until
-        # the kernel acknowledges or the boot deadline passes; QEMU applies
-        # serial backpressure, so an early command queues rather than drops.
-        self._protocol_enabled = True
-        while True:
-            if self.verbose:
-                print("[harness] -> harness enable")
-            self.proc.stdin.write("harness enable\r")
-            self.proc.stdin.flush()
-            inner_deadline = min(deadline, time.monotonic() + 5.0)
-            try:
-                self._wait_for_ready(inner_deadline)
-                self._drain_stale_ready()
-                return
-            except HarnessProcessExit:
-                raise
-            except HarnessError:
-                if time.monotonic() >= deadline:
-                    raise HarnessError("timed out waiting for harness ready")
-
-    def _drain_stale_ready(self) -> None:
-        # Every resent enable that reached the shell produces its own ready;
-        # consume the stragglers until the line goes quiet so a later
-        # gather_until_waiting doesn't mistake one for command completion.
-        while True:
-            try:
-                self._next_event(time.monotonic() + 1.0)
-            except HarnessError:
-                return
-
-    def _wait_for_ready(self, deadline: float) -> None:
-        while True:
-            event = self._next_event(deadline)
-            if event.ready:
-                self._ready = True
-                return
-
-    def send_command(self, command: str) -> None:
-        if not self.proc or self.proc.poll() is not None:
-            raise HarnessProcessExit("kernel is not running")
-        if not self._ready:
-            raise HarnessError("attempted to send command while kernel busy")
-        assert self.proc.stdin is not None
-        if self.verbose:
+    def _send(self, command):
+        if self.args.verbose:
             print(f"[harness] -> {command}")
-        self.proc.stdin.write(command + "\r")
-        self.proc.stdin.flush()
-        self._ready = False
+        try:
+            self.proc.stdin.write((command + "\r").encode())
+            self.proc.stdin.flush()
+        except BrokenPipeError as exc:
+            raise HarnessError("kernel is not running") from exc
 
-    def gather_until_waiting(self, timeout: float) -> tuple[List[Event], List[str]]:
+    def _handshake(self, deadline):
+        # EDK2 can consume an early enable. Resend until acknowledged within the boot budget.
+        until = deadline
+        sent = 0
+        try:
+            while True:
+                try:
+                    line = self._line(until)
+                    event = parse_event(line)
+                except TimeoutError:
+                    if time.monotonic() >= deadline:
+                        raise HarnessError("timed out waiting for harness ready")
+                    self._send("harness enable")
+                    sent += 1
+                    until = min(deadline, time.monotonic() + 5)
+                    continue
+                if ready(line, event):
+                    # Only retransmissions can leave duplicate acknowledgments.
+                    if sent > 1:
+                        with suppress(TimeoutError):
+                            while True:
+                                self._line(min(deadline, time.monotonic() + 1))
+                    return
+                if not sent:
+                    until = min(deadline, time.monotonic() + 0.5)
+        except EOFError as exc:
+            raise HarnessError(str(exc)) from exc
+
+    def _command(self, command, timeout, lines):
+        self._send(command)
         deadline = time.monotonic() + timeout
-        events: List[Event] = []
-        raw_lines: List[str] = []
+        events = []
         while True:
             try:
-                event = self._next_event(deadline)
-            except HarnessProcessExit:
-                # Return what we have; caller interprets the exit.
-                return events, raw_lines
-            raw_lines.append(event.raw)
-            if event.kind == "log":
+                line = self._line(deadline)
+            except TimeoutError as exc:
+                raise HarnessError(str(exc)) from exc
+            except EOFError:
+                return events, False
+            lines.append(line)
+            event = parse_event(line)
+            if event is None:
                 continue
-            if event.ready:
-                self._ready = True
-                return events, raw_lines
+            if self.args.verbose:
+                print(f"[harness] event: {line}")
+            if ready(line, event):
+                return events, True
             events.append(event)
 
-    # ------------------------------------------------------------------
-    # High-level operations
-    # ------------------------------------------------------------------
-    def list_tests(self, timeout: float) -> List[TestDescriptor]:
-        self.wait_for_prompt(timeout)
-        self.send_command("test list")
-        events, _ = self.gather_until_waiting(timeout)
-        descriptors: List[TestDescriptor] = []
-
-        def _build(payload: Dict[str, Any]) -> TestDescriptor:
-            return TestDescriptor(
-                name=payload.get("name", ""),
-                module=payload.get("module"),
-                expects_crash=bool(payload.get("expects_crash")),
-            )
-
+    def list_tests(self, timeout):
+        events, complete = self._command("test list", timeout, [])
+        if not complete:
+            raise HarnessError("kernel exited during test discovery")
+        tests = []
         for event in events:
-            if event.kind != "harness" or not event.payload:
+            kind = event.get("event")
+            if kind == "error":
+                raise HarnessError(event.get("message", "error during LIST"))
+            if kind not in ("test", "list"):
                 continue
-            etype = event.payload.get("event")
-            if etype == "test":
-                descriptors.append(_build(event.payload))
-            elif etype == "list":
-                tests = event.payload.get("tests", [])
-                for item in (tests if isinstance(tests, list) else []):
-                    descriptors.append(_build(item) if isinstance(item, dict) else TestDescriptor(name=str(item)))
-            elif etype == "error":
-                raise HarnessError(event.payload.get("message", "error during LIST"))
-        return descriptors
+            items = [event] if kind == "test" else event.get("tests", [])
+            if not isinstance(items, list):
+                raise HarnessError("invalid test list")
+            for item in items:
+                if isinstance(item, dict):
+                    tests.append(TestDescriptor(item.get("name", ""), item.get("module"), bool(item.get("expects_crash"))))
+                else:
+                    tests.append(TestDescriptor(str(item)))
+        return tests
 
-    def run_test(self, name: str, timeout: float) -> TestResult:
-        self.send_command(f"test run {name}")
-        events, lines = self.gather_until_waiting(timeout)
+    def run_test(self, name, timeout):
+        lines = []
+        events, complete = self._command(f"test run {name}", timeout, lines)
         outcome, reason = self._interpret_test_events(events)
-        if not self._ready:
-            exit_outcome, exit_reason = self._summarise_exit(self._exit_code)
-            if _OUTCOME_PRIORITY[exit_outcome] > _OUTCOME_PRIORITY[outcome]:
-                outcome, reason = exit_outcome, exit_reason
-            if outcome in ("pass", "infra") and (message := next(error_messages(events), None)):
-                outcome, reason = "fail", message
-        return TestResult(name, outcome, reason, events=events, lines=lines,
-                          crash=self._aggregate_crash(events), duration_ns=self._extract_duration(events))
+        result = TestResult(name, outcome, reason, events=events, lines=lines,
+                            crash=self._aggregate_crash(events), duration_ns=self._extract_duration(events))
+        if not complete:
+            outcome, reason = self._summarise_exit(self.proc.poll())
+            if _OUTCOME_PRIORITY[outcome] > _OUTCOME_PRIORITY[result.outcome]:
+                result.outcome, result.reason = outcome, reason
+        return result
 
     def _summarise_exit(self, exit_code: Optional[int]) -> tuple[str, str]:
         if exit_code is None:
             return "error", "kernel exited without exit code"
         if exit_code < 0:
             return "error", f"kernel terminated by signal {-exit_code}"
-        if self.arch == "riscv64":
+        if self.args.arch == "riscv64":
             # sifive_test finisher: PASS exits 0, FAIL exits with the guest's
             # code verbatim. A QEMU-internal failure also exits 1, which is
             # indistinguishable from guest code 1 -- acceptable, both are fatal.
@@ -400,11 +267,10 @@ class KernelHarness:
         return "infra", f"unexpected kernel exit status {exit_code}"
 
     @staticmethod
-    def _extract_duration(events: list[Event]) -> Optional[int]:
+    def _extract_duration(events: list[dict]) -> Optional[int]:
         """Per-test duration in ns from the kernel's test_start/test_end timestamps."""
         start_ts = end_ts = None
-        for event in events:
-            payload = event.payload or {}
+        for payload in events:
             etype = payload.get("event")
             if etype == "test_start" and isinstance(payload.get("timestamp"), int):
                 start_ts = payload["timestamp"]
@@ -415,14 +281,13 @@ class KernelHarness:
         return None
 
     @staticmethod
-    def _interpret_test_events(events: list[Event]) -> tuple[str, Optional[str]]:
+    def _interpret_test_events(events: list[dict]) -> tuple[str, Optional[str]]:
         outcome, reason = "infra", None
         started = ended = error_seen = crash_seen = False
         error_reason: Optional[str] = None
 
-        for event in events:
-            payload = event.payload or {}
-            if event.kind not in ("harness", "test"):
+        for payload in events:
+            if "section" in payload:
                 continue
             etype = payload.get("event")
             if etype == "test_start":
@@ -461,26 +326,16 @@ class KernelHarness:
         return outcome, reason
 
     @staticmethod
-    def _aggregate_crash(events: list[Event]) -> Optional[Crash]:
+    def _aggregate_crash(events: list[dict]) -> Optional[Crash]:
         crash: Optional[Crash] = None
         in_crash = False
-        for event in events:
-            if event.kind != "crash":
+        for payload in events:
+            if "section" not in payload:
                 continue
-            payload = event.payload or {}
             section = payload.get("section", "")
             if section == "begin":
-                crash = Crash(
-                    trigger=payload.get("trigger", ""),
-                    vec=payload.get("vec"),
-                    err=payload.get("err"),
-                    test=payload.get("test"),
-                    message=payload.get("message"),
-                    file=payload.get("file"),
-                    line=payload.get("line"),
-                    ts=payload.get("ts"),
-                    cpu=payload.get("cpu"),
-                )
+                keys = ("trigger", "vec", "err", "test", "message", "file", "line", "ts", "cpu")
+                crash = Crash(**{k: payload[k] for k in keys if k in payload})
                 in_crash = True
             elif not in_crash or crash is None:
                 continue
@@ -568,7 +423,7 @@ def write_artifacts(base_dir: Optional[Path], result: TestResult) -> None:
 
     (case_dir / "console.log").write_text("\n".join(result.lines) + "\n" if result.lines else "", encoding="utf-8")
     (case_dir / "events.jsonl").write_text(
-        "".join(json.dumps(e.payload) + "\n" for e in result.events if e.payload is not None),
+        "".join(json.dumps(e) + "\n" for e in result.events),
         encoding="utf-8",
     )
     meta = {
@@ -703,35 +558,18 @@ def run_sharded(
 ) -> List[TestResult]:
     """Each test runs in its own freshly booted kernel; `jobs` workers run independent QEMU
     processes in parallel. A boot or serial hiccup is isolated to one test, not a cascade."""
-    work: "queue.Queue[str]" = queue.Queue()
-    for name in tests:
-        work.put(name)
-    results: Dict[str, TestResult] = {}
-    lock = threading.Lock()
-
-    def worker() -> None:
+    def worker(index_name):
+        index, name = index_name
+        if index < jobs:
+            time.sleep(0.15 * index)  # stagger the first wave of boots
         harness = KernelHarness(args)
         try:
-            while True:
-                try:
-                    name = work.get_nowait()
-                except queue.Empty:
-                    break
-                desc = descriptor_map.get(name)
-                result = _run_one_isolated(harness, name, desc, args, artifact_dir)
-                with lock:
-                    results[name] = result
+            return _run_one_isolated(harness, name, descriptor_map.get(name), args, artifact_dir)
         finally:
             harness.stop()
 
-    threads = [threading.Thread(target=worker, name=f"qemu-{i}", daemon=True) for i in range(jobs)]
-    for i, th in enumerate(threads):
-        th.start()
-        if i + 1 < len(threads):
-            time.sleep(0.15)  # stagger the initial QEMU spawns to avoid a thundering-herd boot
-    for th in threads:
-        th.join()
-    return [results[name] for name in tests]
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        return list(pool.map(worker, enumerate(tests)))
 
 
 # ----------------------------------------------------------------------
