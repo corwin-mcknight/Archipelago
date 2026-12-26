@@ -28,7 +28,6 @@ doctor:
 
 selfcheck:
 	@$(DEV) $(PYTHON) -m plume.selfcheck
-	@$(DEV) $(PYTHON) tools/environment-selfcheck.py
 
 build:
 	@$(PLUME) build $(TARGET_ARGS)

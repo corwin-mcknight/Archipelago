@@ -70,7 +70,7 @@ Hosted artifacts remain under `build/tools/`; reports and fuzz corpora remain un
 
 | Check category | Runner and scope |
 | --- | --- |
-| **Hosted tests** | Ubuntu and macOS: Plume/environment selfchecks, ASan/UBSan suite, registration/RSS and coverage-failure regressions |
+| **Hosted tests** | Ubuntu and macOS: incremental build and packaging checks, ASan/UBSan suite, registration/RSS and coverage-failure regressions |
 | **Hosted coverage** | Ubuntu: full hosted line coverage with **`COV_MIN=85`** |
 | **QEMU tests** | Ubuntu x86_64/pc and riscv64/virt: boot images, freestanding tests, target indexing; RISC-V also runs the U-Boot boot-chain smoke |
 | **JH7110 build and SD image** | Ubuntu: board-target compilation and image assembly |

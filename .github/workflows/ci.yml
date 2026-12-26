@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-native
         id: setup
-      - name: Plume and environment regressions
+      - name: Incremental build and packaging regressions
         id: selfcheck
         run: make selfcheck 2>&1 | tee build/ci/selfcheck.log
       - name: Hosted ASan and UBSan tests
