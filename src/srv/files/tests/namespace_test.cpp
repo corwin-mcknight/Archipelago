@@ -78,8 +78,9 @@ size_t receive_reply(uint64_t end, uint32_t opcode, uint64_t txid, uint32_t stat
     return static_cast<uint32_t>(got);
 }
 
-uint64_t receive(uint64_t end, uint32_t opcode, uint64_t txid) {
-    (void)receive_reply(end, opcode, txid, 0, 1);
+uint64_t receive(uint64_t end, uint32_t opcode, uint64_t txid, size_t expected_bytes = 0) {
+    const auto bytes = receive_reply(end, opcode, txid, 0, 1);
+    if (expected_bytes) { KTEST_REQUIRE_EQUAL(bytes, expected_bytes); }
     uint64_t handle;
     sys_copy_in(&handle, MESSAGE_BYTES, sizeof(handle));
     return handle;
@@ -89,6 +90,12 @@ uint64_t connect_client() {
     const auto ends = pair();
     send(parent, {ABI_COORD_OP_CONNECTION, 0, 0}, NAME, sizeof(NAME) - 1, &ends.second, 1);
     return ends.first;
+}
+
+void reply_open(uint64_t reply, uint32_t op, uint64_t txid) {
+    const auto node = pair();
+    send(reply, {op, 0, txid}, nullptr, 0, &node.second, 1);
+    KTEST_REQUIRE_EQUAL(sys_handle_close(reply), 0u);
 }
 
 void drive_daemon() {
@@ -104,13 +111,7 @@ void drive_daemon() {
             send(boot_client, {OPEN, 0, 12}, open_boot, sizeof(open_boot));
             break;
         }
-        case 2: {
-            const auto reply = receive(archive, OPEN_SELF, 12);
-            const auto node  = pair();
-            send(reply, {OPEN_SELF, 0, 12}, nullptr, 0, &node.second, 1);
-            KTEST_REQUIRE_EQUAL(sys_handle_close(reply), 0u);
-            break;
-        }
+        case 2: reply_open(receive(archive, OPEN_SELF, 12), OPEN_SELF, 12); break;
         case 3: {
             // RAM still holds its reply end. The other mount must already have completed.
             (void)receive(boot_client, OPEN, 12);
@@ -125,13 +126,7 @@ void drive_daemon() {
             send(ram_client, {OPEN, 0, 13}, open_ram, sizeof(open_ram));
             break;
         }
-        case 5: {
-            const auto reply = receive(ram, OPEN, 13);
-            const auto node  = pair();
-            send(reply, {OPEN, 0, 13}, nullptr, 0, &node.second, 1);
-            KTEST_REQUIRE_EQUAL(sys_handle_close(reply), 0u);
-            break;
-        }
+        case 5: reply_open(receive(ram, OPEN, 13), OPEN, 13); break;
         case 6:
             (void)receive(ram_client, OPEN, 13);
             KTEST_REQUIRE_EQUAL(sys_handle_close(parent), 0u);
@@ -140,34 +135,20 @@ void drive_daemon() {
     }
 }
 void drive_provider() {
-    switch (phase++) {
-        case 0: {
-            const auto reply = pair();
-            ram_client       = reply.first;
-            send(ram, {STAT, 0, 21}, nullptr, 0, &reply.second, 1);
-            fail_next_send = true;
-            break;
-        }
-        case 1: {
+    if (phase == 2) {
+        KTEST_REQUIRE_EQUAL(receive_reply(ram_client, STAT, 22, 0), sizeof(abi_message_header) + 16);
+        KTEST_REQUIRE_EQUAL(sys_handle_close(parent), 0u);
+    } else {
+        if (phase == 1) {
             KTEST_REQUIRE_FALSE(fail_next_send);
             KTEST_REQUIRE_TRUE(channel(ram_client)->signals() & Channel::SIGNAL_PEER_CLOSED);
-            const auto reply = pair();
-            ram_client       = reply.first;
-            send(ram, {STAT, 0, 22}, nullptr, 0, &reply.second, 1);
-            break;
         }
-        case 2: {
-            abi_message_header header;
-            KTEST_REQUIRE_EQUAL(sys_channel_recv(ram_client, 0, MESSAGE_BYTES, 0, 0), sizeof(header) + 16);
-            sys_copy_in(&header, 0, sizeof(header));
-            KTEST_REQUIRE_EQUAL(header.opcode, STAT);
-            KTEST_REQUIRE_EQUAL(header.status, 0u);
-            KTEST_REQUIRE_EQUAL(header.txid, 22u);
-            KTEST_REQUIRE_EQUAL(sys_handle_close(parent), 0u);
-            break;
-        }
-        default: KTEST_REQUIRE_TRUE(false);
+        const auto reply = pair();
+        ram_client       = reply.first;
+        send(ram, {STAT, 0, 21u + phase}, nullptr, 0, &reply.second, 1);
+        fail_next_send = phase == 0;
     }
+    ++phase;
 }
 
 uint64_t root, writer, reader;
@@ -226,11 +207,9 @@ constexpr char DOG[]           = {3, 0, FILE, 'd', 'o', 'g'};
 constexpr char NOTE[]          = {4, 0, FILE, 'n', 'o', 't', 'e'};
 
 template <size_t N> void provider_page(uint64_t txid, uint64_t cursor, uint64_t next, const char (&entries)[N]) {
-    KTEST_REQUIRE_EQUAL(receive_reply(ram, LIST_PAGE, txid, 0, 1), HEADER + PAGE_HEADER);
+    const auto reply = receive(ram, LIST_PAGE, txid, HEADER + PAGE_HEADER);
     KTEST_REQUIRE_EQUAL(reply_field<uint64_t>(0), cursor);
     KTEST_REQUIRE_EQUAL(reply_field<uint32_t>(sizeof(cursor)), MESSAGE_BYTES - ENTRY_HEADER - 4);
-    uint64_t reply;
-    sys_copy_in(&reply, MESSAGE_BYTES, sizeof(reply));
     const uint32_t end = next == 0;
     char payload[PAGE_HEADER + N];
     __builtin_memcpy(payload, &next, sizeof(next));
@@ -287,14 +266,10 @@ void drive_backpressure() {
             break;
         }
         case 1: {
-            KTEST_REQUIRE_EQUAL(receive_reply(archive, OPEN, 2, 0, 1), HEADER + sizeof(uint32_t) + 1);
+            const auto reply = receive(archive, OPEN, 2, HEADER + sizeof(uint32_t) + 1);
             KTEST_REQUIRE_EQUAL(reply_field<uint32_t>(0), 0u);
             KTEST_REQUIRE_EQUAL(reply_field<char>(sizeof(uint32_t)), 'a');
-            uint64_t reply;
-            sys_copy_in(&reply, MESSAGE_BYTES, sizeof(reply));
-            const auto node = pair();
-            send(reply, {OPEN, 0, 2}, nullptr, 0, &node.second, 1);
-            KTEST_REQUIRE_EQUAL(sys_handle_close(reply), 0u);
+            reply_open(reply, OPEN, 2);
             break;
         }
         case 2:
@@ -385,10 +360,8 @@ void drive_file_operations() {
 }
 
 void check_snapshot(uint64_t txid, const char* expected, size_t length) {
-    KTEST_REQUIRE_EQUAL(receive_reply(reader, SNAPSHOT, txid, 0, 1), HEADER + sizeof(uint64_t));
+    const auto handle = receive(reader, SNAPSHOT, txid, HEADER + sizeof(uint64_t));
     KTEST_EXPECT_EQUAL(reply_field<uint64_t>(0), length);
-    uint64_t handle;
-    sys_copy_in(&handle, MESSAGE_BYTES, sizeof(handle));
     const auto id = unpack_handle(handle);
     KTEST_EXPECT_EQUAL(handles.verify(id, 0).unwrap().rights, RIGHT_READ);
     KTEST_EXPECT_EQUAL(writable_mapping, 0u);
@@ -402,7 +375,7 @@ void check_snapshot(uint64_t txid, const char* expected, size_t length) {
 // until the next open fails, then read through an existing endpoint.
 void drive_capacity() {
     constexpr uint32_t masks[] = {READ_BYTES, 0};
-    const auto step = phase++;
+    const auto step            = phase++;
     if (step < ENDPOINT_LIMIT) {
         if (step) { reader = receive(root, OPEN_SELF, step); }
         send(root, {OPEN_SELF, 0, step + 1}, masks, sizeof(masks));
@@ -521,11 +494,9 @@ void drive_namespace_validation() {
             write_file(ram_client, 4, APPEND_OFFSET, "ok");
             break;
         case 2: {
-            KTEST_REQUIRE_EQUAL(receive_reply(ram, WRITE, 4, 0, 1), HEADER + sizeof(uint64_t) + 2);
+            const auto reply = receive(ram, WRITE, 4, HEADER + sizeof(uint64_t) + 2);
             KTEST_REQUIRE_EQUAL(reply_field<uint64_t>(0), APPEND_OFFSET);
             KTEST_REQUIRE_EQUAL(__builtin_memcmp(ipc + HEADER + sizeof(uint64_t), "ok", 2), 0);
-            uint64_t reply;
-            sys_copy_in(&reply, MESSAGE_BYTES, sizeof(reply));
             // A stale transaction carrying a capability must close both the capability and the client.
             const auto cargo = pair();
             held_reply       = cargo.first;
@@ -559,12 +530,12 @@ void bootstrap(void (*driver)()) {
     KTEST_REQUIRE_EQUAL(sys_channel_send(parent, 0, 0, MESSAGE_BYTES, 3), 0u);
 }
 
-void send_provider_roots() {
+void send_provider_roots(uint64_t instance = 1) {
     const auto retained = pair(), mount = pair();
     root                   = retained.first;
     ram                    = mount.first;
     const uint64_t roots[] = {retained.second, mount.second};
-    send(parent, {PROVIDER_ROOT, 0, 1}, nullptr, 0, roots, 2);
+    send(parent, {PROVIDER_ROOT, 0, instance}, nullptr, 0, roots, 2);
 }
 
 void run_provider(void (*driver)(), unsigned expected_phases) {
@@ -659,12 +630,10 @@ KTEST(files_namespace_rejects_wrong_root_endowment, "files/namespace") {
 
 KTEST(files_provider_rejects_invalid_instance_id, "files/provider") {
     bootstrap(nullptr);
-    const auto retained = pair(), mount = pair();
-    const uint64_t roots[] = {retained.second, mount.second};
-    send(parent, {PROVIDER_ROOT, 0, 0}, nullptr, 0, roots, 2);
+    send_provider_roots(0);
     KTEST_EXPECT_EQUAL(ram_provider_main(), 1);
-    KTEST_EXPECT_TRUE(channel(retained.first)->signals() & Channel::SIGNAL_PEER_CLOSED);
-    KTEST_EXPECT_TRUE(channel(mount.first)->signals() & Channel::SIGNAL_PEER_CLOSED);
+    KTEST_EXPECT_TRUE(channel(root)->signals() & Channel::SIGNAL_PEER_CLOSED);
+    KTEST_EXPECT_TRUE(channel(ram)->signals() & Channel::SIGNAL_PEER_CLOSED);
     handles.clear();
 }
 

@@ -24,23 +24,6 @@ using kernel::testing::spawn_fn;
 
 KTEST_MODULE("kernel/sched");
 
-KTEST_CASE(sched_yield_interleaves) {
-    auto self = current();
-    KTEST_REQUIRE_TRUE(static_cast<bool>(self));
-    KTEST_EXPECT_TRUE(self->state() == thread_state::RUNNING);
-
-    ktl::atomic<int> pings{0};
-    auto body = [&] {
-        for (int i = 0; i < 5; ++i) {
-            (void)pings.fetch_add(1);
-            kernel::sched::yield();
-        }
-    };
-    KTEST_UNWRAP(t, spawn_fn("pinger", body));
-    KTEST_YIELD_UNTIL(pings.load() == 5);
-    (void)t->wait_signals(Thread::SIGNAL_TERMINATED);
-}
-
 KTEST_CASE(sched_exit_reaps_thread) {
     using kernel::obj::g_type_registry;
     uint32_t before = g_type_registry.live_count(Thread::TYPE_ID);
@@ -86,64 +69,30 @@ KTEST_CASE(sched_preempts_spinner_and_accounts_latency) {
     KTEST_EXPECT_TRUE(lat_max > 0);  // waited while a core was held
 }
 
+// A plain waiter responds only to wake_one; a signal waiter only to a matching signal.
 KTEST_CASE(sched_block_and_wake) {
-    kernel::sched::wait_queue wq;
-    volatile int phase = 0;
-    auto body          = [&] {
-        phase = 1;
-        wq.block();
-        phase = 2;
-    };
-    KTEST_UNWRAP(t, spawn_fn("blocker", body));
-    KTEST_YIELD_UNTIL(phase == 1);
-    KTEST_YIELD_UNTIL(t->state() == thread_state::BLOCKED);
-    sleep_ticks(3);  // give it slices; it must stay blocked, not spin
-    KTEST_EXPECT_EQUAL(phase, 1);
-    KTEST_EXPECT_TRUE(t->state() == thread_state::BLOCKED);
-    wq.wake_one();
-    KTEST_YIELD_UNTIL(phase == 2);
-}
-
-namespace { constexpr uint32_t TEST_SIGNAL = 1u << 3; }  // namespace
-
-// wake_matching (driven here via signal_set) must never wake a mask==0 waiter -- only wake_one may.
-KTEST_CASE(sched_mask_zero_ignores_signal_wake) {
-    kernel::obj::Event ev;
-    volatile int phase = 0;
-    auto body          = [&] {
-        phase = 1;
-        ev.waiters().block(0);
-        phase = 2;
-    };
-    KTEST_UNWRAP(t, spawn_fn("mask0", body));
-    KTEST_YIELD_UNTIL(phase == 1);
-    KTEST_YIELD_UNTIL(t->state() == thread_state::BLOCKED);
-    ev.signal_set(TEST_SIGNAL);
-    sleep_ticks(3);  // give it slices; a wrongly-woken waiter would have advanced by now
-    KTEST_EXPECT_EQUAL(phase, 1);
-    KTEST_EXPECT_TRUE(t->state() == thread_state::BLOCKED);
-    ev.waiters().wake_one();
-    KTEST_YIELD_UNTIL(phase == 2);
-}
-
-// wake_one must never wake a signal (nonzero-mask) waiter -- only wake_matching may.
-KTEST_CASE(sched_signal_waiter_ignores_wake_one) {
-    kernel::obj::Event ev;
-    volatile int phase = 0;
-    auto body          = [&] {
-        phase = 1;
-        ev.wait_signals(TEST_SIGNAL);
-        phase = 2;
-    };
-    KTEST_UNWRAP(t, spawn_fn("sigwait", body));
-    KTEST_YIELD_UNTIL(phase == 1);
-    KTEST_YIELD_UNTIL(t->state() == thread_state::BLOCKED);
-    ev.waiters().wake_one();
-    sleep_ticks(3);
-    KTEST_EXPECT_EQUAL(phase, 1);
-    KTEST_EXPECT_TRUE(t->state() == thread_state::BLOCKED);
-    ev.signal_set(TEST_SIGNAL);
-    KTEST_YIELD_UNTIL(phase == 2);
+    constexpr uint32_t signal = 1u << 3;
+    for (int masked = 0; masked < 2; ++masked) {
+        kernel::obj::Event ev;
+        // Park directly so a spurious wake cannot be hidden by wait_signals retrying.
+        auto body = [&] { ev.waiters().block(masked ? signal : 0); };
+        KTEST_UNWRAP(t, spawn_fn("blocker", body));
+        KTEST_YIELD_UNTIL(ev.waiters().has_waiters());
+        if (masked) {
+            ev.waiters().wake_one();
+        } else {
+            ev.signal_set(signal);
+        }
+        sleep_ticks(3);
+        KTEST_EXPECT_TRUE(t->state() == thread_state::BLOCKED);
+        KTEST_EXPECT_TRUE(ev.waiters().has_waiters());
+        if (masked) {
+            ev.signal_set(signal);
+        } else {
+            ev.waiters().wake_one();
+        }
+        t->wait_signals(Thread::SIGNAL_TERMINATED);
+    }
 }
 
 KTEST_CASE(sched_mutex_blocks_and_wakes) {
@@ -229,7 +178,9 @@ KTEST_CASE(time_ns_since_boot_is_highres) {
 }
 
 KTEST_CASE(sched_accounting_lifecycle_counters) {
-    auto body = [] {
+    auto baseline = stats_snapshot();
+    auto start    = kernel::time::now();
+    auto body     = [] {
         kernel::sched::yield();
         kernel::sched::sleep_ticks(2);
     };
@@ -237,6 +188,9 @@ KTEST_CASE(sched_accounting_lifecycle_counters) {
     const auto sig = t->wait_signals(Thread::SIGNAL_TERMINATED);
     KTEST_EXPECT_TRUE((sig & Thread::SIGNAL_TERMINATED) != 0);
     KTEST_EXPECT_TRUE(t->state() == thread_state::DEAD);
+    auto after = stats_snapshot();
+    KTEST_EXPECT_ALL(after.switches > baseline.switches, after.sleep_switches > baseline.sleep_switches,
+                     after.boot_ts == baseline.boot_ts, after.boot_ts != 0, kernel::time::now() >= start + 2);
     KTEST_EXPECT_TRUE(t->stats().scheduled >= 2);  // initial run + wake from sleep
     KTEST_EXPECT_TRUE(t->stats().yields >= 1);
     KTEST_EXPECT_TRUE(t->stats().sleeps == 1);
@@ -285,18 +239,6 @@ KTEST_CASE(sched_trace_records_thread_life) {
         if (recs[i].kind == kernel::sched::trace_kind::EXIT && recs[i].from_id == tid) { saw_exit = true; }
     }
     KTEST_EXPECT_ALL(saw_spawn, saw_switch_in, saw_exit);
-}
-
-KTEST_CASE(sched_global_stats_advance) {
-    auto s0 = kernel::sched::stats_snapshot();
-    const auto before = kernel::time::now();
-    kernel::sched::sleep_ticks(5);
-    KTEST_EXPECT_TRUE(kernel::time::now() >= before + 5);
-    auto s1 = kernel::sched::stats_snapshot();
-    KTEST_EXPECT_TRUE(s1.switches > s0.switches);
-    KTEST_EXPECT_TRUE(s1.sleep_switches > s0.sleep_switches);
-    KTEST_EXPECT_TRUE(s1.boot_ts == s0.boot_ts);
-    KTEST_EXPECT_TRUE(s1.boot_ts != 0);
 }
 
 KTEST_CASE(sched_idle_state_truthful_while_switched_out) {

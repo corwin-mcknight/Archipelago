@@ -8,24 +8,6 @@ KTEST_MODULE_WITH_INIT("obj/handle_table", handle_table_init);
 
 static void handle_table_init() { register_all_test_types(); }
 
-KTEST_CASE(obj_handle_table_generation_counter) {
-    bool destroyed = false;
-    HandleTable table;
-    KTEST_UNWRAP(id, table.emplace<TestObjA>(RIGHTS_ALL, &destroyed));
-    KTEST_EXPECT_ALL(id.is_valid(), table.is_valid(id), table.count() == 1);
-    {
-        KTEST_UNWRAP(got, table.get<TestObjA>(id));
-        KTEST_EXPECT_TRUE(got->type_id() == TEST_TYPE_A);
-    }
-    KTEST_EXPECT_FALSE(destroyed);
-    KTEST_REQUIRE_TRUE(table.close(id).is_ok());
-    KTEST_EXPECT_ALL(destroyed, !table.is_valid(id), table.count() == 0);
-
-    KTEST_UNWRAP(reused, table.emplace<TestObjA>(RIGHTS_ALL));
-    KTEST_EXPECT_ALL(id.index == reused.index, id.generation != reused.generation, !table.is_valid(id),
-                     table.is_valid(reused));
-}
-
 KTEST_CASE(obj_handle_table_lookups_pin_object_after_close) {
     bool destroyed = false;
     HandleTable table;
@@ -37,6 +19,7 @@ KTEST_CASE(obj_handle_table_lookups_pin_object_after_close) {
     KTEST_REQUIRE_TRUE(table.close(id).is_ok());
     KTEST_UNWRAP(reused, table.emplace<TestObjB>(RIGHT_READ));
     KTEST_REQUIRE_EQUAL(reused.index, id.index);
+    KTEST_EXPECT_ALL(reused.generation != id.generation, !table.is_valid(id), table.is_valid(reused));
     KTEST_EXPECT_ERR(table.get<TestObjA>(id), ktl::errc::handle_invalid);
     KTEST_EXPECT_ALL(!destroyed, typed->type_id() == TEST_TYPE_A, verified.object.get() == typed.get());
 

@@ -118,6 +118,10 @@ KTEST_CASE(slab_heap_stress_boundary_saturation) {
             KTEST_REQUIRE_TRUE(held.push_back(p));
         }
 
+        for (const auto& cls : g_slab_heap.stats().classes) {
+            if (cls.live_objects) { KTEST_EXPECT_EQUAL(cls.slabs, 3u); }
+        }
+
         // Free every third, then every remaining even, then the rest: partial-list surgery from
         // full slabs, middle slabs, and empties, in mixed order.
         for (size_t i = 0; i < held.size(); i += 3) { g_slab_heap.free(held[i]); }
@@ -131,7 +135,10 @@ KTEST_CASE(slab_heap_stress_boundary_saturation) {
 
     auto stats  = g_slab_heap.stats();
     size_t held = stats.large_allocs;
-    for (const auto& cls : stats.classes) { held += cls.live_objects; }
+    for (const auto& cls : stats.classes) {
+        held += cls.live_objects;
+        KTEST_EXPECT_TRUE(cls.slabs <= 1);
+    }
     KTEST_EXPECT_TRUE(held == 0);
 }
 

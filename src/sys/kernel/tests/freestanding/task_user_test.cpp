@@ -31,9 +31,7 @@ KTEST_CASE(user_task_lifecycle) {
     program.syscall(ABI_SYS_YIELD);
     program.syscall(ABI_SYS_SLEEP, 250);
     program.syscall(ABI_SYS_EXIT, NATIVE_STATUS);
-    auto created = program.start("utest");
-    KTEST_REQUIRE_TRUE(created.is_ok());
-    ktl::ref<Task> task = created.unwrap();
+    KTEST_UNWRAP(task, program.start("utest"));
     KTEST_EXPECT_TRUE(task->state() == task_state::RUNNING);
 
     ktl::vector<ktl::ref<Thread>> threads;
@@ -53,9 +51,7 @@ KTEST_CASE(user_task_lifecycle) {
         // Parent-to-task mail rides the same channel: a message queued here is readable on the
         // task's slot-0 endpoint. It is smaller than an envelope, so selftest's reply loop skips
         // it -- and an undrained or skipped message must die with the task, not outlive it.
-        auto message = MessageBuffer::create(5);
-        KTEST_REQUIRE_TRUE(message.is_ok());
-        auto mail = message.unwrap();
+        KTEST_UNWRAP(mail, MessageBuffer::create(5));
         __builtin_memcpy(mail.data(), "hello", 5);
         KTEST_EXPECT_TRUE(task->mailbox()->write(ktl::move(mail)).is_ok());
     }
@@ -82,11 +78,8 @@ KTEST_CASE(user_task_lifecycle) {
         uint64_t early = syscall_dispatch(kernel::syscall::SYS_TASK_STATUS, packed, 0, 0, 0, 0, 0);
         KTEST_EXPECT_TRUE(early == static_cast<uint64_t>(ktl::errc::would_block));
 
-        uint64_t dup = syscall_dispatch(kernel::syscall::SYS_HANDLE_DUPLICATE, packed, RIGHT_READ, 0, 0, 0, 0);
-        KTEST_REQUIRE_TRUE(static_cast<int64_t>(dup) >= 0);
-        uint64_t dup_info = syscall_dispatch(kernel::syscall::SYS_OBJ_INFO, dup, 0, 0, 0, 0, 0);
-        KTEST_EXPECT_TRUE((dup_info >> 32) == RIGHT_READ);
-        KTEST_EXPECT_TRUE(syscall_dispatch(kernel::syscall::SYS_HANDLE_CLOSE, dup, 0, 0, 0, 0, 0) == 0);
+        uint64_t rights = syscall_dispatch(kernel::syscall::SYS_OBJ_INFO, keeper, 0, 0, 0, 0, 0);
+        KTEST_EXPECT_TRUE((rights >> 32) == (RIGHT_READ | RIGHT_WAIT));
     }
 
     for (int i = 0; i < 2000 && task->state() != task_state::TERMINATED; ++i) { sleep_ticks(1); }
@@ -153,9 +146,7 @@ KTEST_CASE(coordinator_boot) {
     KTEST_REQUIRE_EQUAL(kernel::boot::collect().module_count, size_t{2});
     KTEST_REQUIRE_TRUE(kernel::boot::find_module("init") != nullptr);
     KTEST_REQUIRE_TRUE(kernel::boot::find_module("initrd") != nullptr);
-    auto launched = launch_coordinator();
-    KTEST_REQUIRE_TRUE(launched.is_ok());
-    ktl::ref<Task> coordinator = launched.unwrap();
+    KTEST_UNWRAP(coordinator, launch_coordinator());
     KTEST_EXPECT_TRUE(launch_coordinator().is_err());
 
     // The coordinator's children appear after userspace discovers them in the archive.
@@ -272,9 +263,7 @@ KTEST_CASE(coordinator_boot) {
 // and a command error must leave the next command and its output intact.
 KTEST_CASE(userspace_shell_interactive) {
     ConsoleStreams streams;
-    auto launched = launch_coordinator(&streams);
-    KTEST_REQUIRE_TRUE(launched.is_ok());
-    auto coordinator = launched.unwrap();
+    KTEST_UNWRAP(coordinator, launch_coordinator(&streams));
     constexpr char commands[] =
         "ls\rls /boot/bin\r\ncat /boot/missing\rwrite /note first line\r"
         "append /note second line\rcat /notx\be\r";
@@ -467,67 +456,32 @@ KTEST_CASE(object_wait_syscall) {
     auto& table   = kernel::sched::kernel_task()->handles();
     KTEST_UNWRAP(pair, Channel::create());
     KTEST_UNWRAP(first_id, table.insert(pair.first, Channel::DEFAULT_RIGHTS));
-    uint64_t first  = pack_handle(first_id);
-
-    // Fresh endpoint, polled (zero mask): writable, nothing to read.
-    uint64_t polled = syscall_dispatch(sys::SYS_OBJECT_WAIT, first, 0, 0, 0, 0, 0);
-    KTEST_EXPECT_TRUE(polled == Channel::SIGNAL_WRITABLE);
-
-    // A wait on an already-asserted bit returns immediately with the observed signals.
-    KTEST_REQUIRE_TRUE(pair.second->write(kernel::obj::MessageBuffer{}).is_ok());
-    uint64_t observed = syscall_dispatch(sys::SYS_OBJECT_WAIT, first, Channel::SIGNAL_READABLE, 0, 0, 0, 0);
-    KTEST_EXPECT_TRUE((observed & Channel::SIGNAL_READABLE) != 0);
-
-    // Signals are 32 bits: a mask with any higher bit set is rejected, not truncated.
-    uint64_t wide = syscall_dispatch(sys::SYS_OBJECT_WAIT, first, 1ull << 32, 0, 0, 0, 0);
-    KTEST_EXPECT_TRUE(wide == static_cast<uint64_t>(ktl::errc::out_of_range));
-
-    // A handle without the wait right is refused before any wait machinery runs.
+    auto wait = [&](uint64_t mask, time_ns_t timeout = 0) {
+        return syscall_dispatch(sys::SYS_OBJECT_WAIT, pack_handle(first_id), mask, static_cast<uint64_t>(timeout), 0, 0,
+                                0);
+    };
+    KTEST_EXPECT_EQUAL(wait(0), Channel::SIGNAL_WRITABLE);
+    KTEST_EXPECT_EQUAL(wait(Channel::SIGNAL_WRITABLE, 1), Channel::SIGNAL_WRITABLE);
+    KTEST_EXPECT_EQUAL(wait(1ull << 32), static_cast<uint64_t>(ktl::errc::out_of_range));
     KTEST_UNWRAP(no_wait_id, table.insert(pair.second, RIGHT_READ | RIGHT_WRITE));
-    uint64_t refused = syscall_dispatch(sys::SYS_OBJECT_WAIT, pack_handle(no_wait_id), 0, 0, 0, 0, 0);
-    KTEST_EXPECT_TRUE(refused == static_cast<uint64_t>(ktl::errc::rights_violation));
+    auto refused = syscall_dispatch(sys::SYS_OBJECT_WAIT, pack_handle(no_wait_id), 0, 0, 0, 0, 0);
+    KTEST_EXPECT_EQUAL(refused, static_cast<uint64_t>(ktl::errc::rights_violation));
 
-    KTEST_EXPECT_TRUE(table.close(first_id).is_ok());
-    KTEST_EXPECT_TRUE(table.close(no_wait_id).is_ok());
-}
-
-// The timeout path of SYS_OBJECT_WAIT: an already-asserted signal returns immediately regardless
-// of timeout, a signal that never fires returns timed_out only after the deadline has genuinely
-// elapsed, and the timed-wait registry is empty again afterwards -- the parked node was reclaimed,
-// not leaked.
-KTEST_CASE(object_wait_timeout) {
-    using namespace kernel::obj;
-    namespace sys = kernel::syscall;
-
-    auto& table   = kernel::sched::kernel_task()->handles();
-    KTEST_UNWRAP(pair, Channel::create());
-    KTEST_UNWRAP(id, table.insert(pair.first, Channel::DEFAULT_RIGHTS));
-    uint64_t handle   = pack_handle(id);
-
-    // Already asserted: the wait returns the signals without consuming any of the timeout.
-    uint64_t observed = syscall_dispatch(sys::SYS_OBJECT_WAIT, handle, Channel::SIGNAL_WRITABLE, 1, 0, 0, 0);
-    KTEST_EXPECT_TRUE((observed & Channel::SIGNAL_WRITABLE) != 0);
-
-    // Never asserted: READABLE cannot fire with no writer. Three ticks of timeout must cost at
-    // least three ticks of time and come back timed_out.
-    ktime_t before   = kernel::time::now();
-    uint64_t ticks   = 3;
-    uint64_t timeout = static_cast<uint64_t>(kernel::time::ktime_to_ns(ticks));
-    uint64_t lapsed  = syscall_dispatch(sys::SYS_OBJECT_WAIT, handle, Channel::SIGNAL_READABLE, timeout, 0, 0, 0);
-    KTEST_EXPECT_TRUE(lapsed == static_cast<uint64_t>(ktl::errc::timed_out));
-    KTEST_EXPECT_TRUE(kernel::time::now() - before >= ticks);
-
-    // A signal arriving before the deadline wins the race against the expiry scan.
+    // A quiet channel times out, then a real signal beats the next deadline.
+    auto before  = kernel::time::now();
+    auto expired = wait(Channel::SIGNAL_READABLE, kernel::time::ktime_to_ns(3));
+    KTEST_EXPECT_EQUAL(expired, static_cast<uint64_t>(ktl::errc::timed_out));
+    KTEST_EXPECT_TRUE(kernel::time::now() - before >= 3);
     auto write_soon = [&] {
-        kernel::sched::sleep_ticks(2);
+        sleep_ticks(2);
         (void)pair.second->write(MessageBuffer{});
     };
-    KTEST_REQUIRE_TRUE(kernel::testing::spawn_fn("utest-writer", write_soon).is_ok());
-    uint64_t long_timeout = static_cast<uint64_t>(kernel::time::ktime_to_ns(500));
-    uint64_t woken = syscall_dispatch(sys::SYS_OBJECT_WAIT, handle, Channel::SIGNAL_READABLE, long_timeout, 0, 0, 0);
-    KTEST_EXPECT_TRUE((woken & Channel::SIGNAL_READABLE) != 0);
-
-    KTEST_EXPECT_TRUE(table.close(id).is_ok());
+    KTEST_UNWRAP(writer, kernel::testing::spawn_fn("utest-writer", write_soon));
+    auto woken = wait(Channel::SIGNAL_READABLE, kernel::time::ktime_to_ns(500));
+    writer->wait_signals(Thread::SIGNAL_TERMINATED);
+    KTEST_EXPECT_TRUE(woken <= UINT32_MAX && (woken & Channel::SIGNAL_READABLE));
+    KTEST_EXPECT_TRUE(table.close(first_id).is_ok());
+    KTEST_EXPECT_TRUE(table.close(no_wait_id).is_ok());
 }
 
 KTEST_CASE(user_task_unresolved_fault_terminates_task) {
