@@ -51,7 +51,7 @@ void ipi_enable_local() { asm volatile("csrs sie, %0" ::"r"(SIP_SSIP)); }
 }  // namespace
 
 void kernel::riscv::ipi_init() {
-    g_interrupt_manager.register_interrupt(SUPERVISOR_SOFTWARE_CAUSE, ipi_handler, 0);
+    g_interrupt_manager.register_interrupt(SUPERVISOR_SOFTWARE_CAUSE, ipi_handler);
     ipi_enable_local();
 }
 

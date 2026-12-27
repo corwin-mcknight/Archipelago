@@ -6,13 +6,10 @@
 
 #include <kernel/arch.h>
 #include <kernel/console.h>
-#include <kernel/drivers/uart.h>
 #include <kernel/json_escape.h>
 
 #include <ktl/fixed_string>
 #include <ktl/fmt>
-
-extern kernel::driver::uart uart;
 
 namespace kernel::shell {
 

@@ -3,11 +3,9 @@
 This page documents the current interrupt subsystem and the planned object-model direction.
 
 ## Current System
-The interrupt manager maintains a table of handler entries.
-Each entry can hold either a function pointer or an object pointer, with flags for enable state and interface type.
-The manager tracks per-CPU reentrant state to detect nested interrupts.
+The interrupt manager keeps one function pointer per interrupt ID. Each callback receives the register frame and returns whether it handled the interrupt. Registration installs the callback before enabling the board source. Clearing a handler masks the source before removing its callback.
 
-The LAPIC timer is the primary example -- it increments the kernel tick counter on each interrupt.
+The x86_64 LAPIC timer and the RISC-V supervisor timer both advance the kernel tick through this interface. The RISC-V timer rearms the current hart before advancing the tick because the scheduler may switch threads.
 
 ## Planned Architecture
 The long-term design treats interrupts as handle-bearing [[Object Model|kernel objects]], unifying interrupt management with the rest of the system.

@@ -4,18 +4,7 @@
 
 namespace kernel::syscalls {
 
-uint64_t sys_channel_create(sched::Thread& self, uint64_t offset) {
-    const auto& buffer = self.ipc();
-    auto output        = buffer.range(offset, 2 * sizeof(uint64_t));
-    if (output.is_err()) { return errc_of(output.unwrap_err()); }
-
-    auto created = kernel::obj::Channel::create();
-    if (created.is_err()) { return errc_of(created.unwrap_err()); }
-    auto pair = created.unwrap();
-
-    return install_pair(self.owner()->handles(), ktl::move(pair.first), ktl::move(pair.second),
-                        kernel::obj::Channel::DEFAULT_RIGHTS, output.unwrap());
-}
+uint64_t sys_channel_create(sched::Thread& self, uint64_t offset) { return create_pair<obj::Channel>(self, offset); }
 
 uint64_t sys_channel_send(sched::Thread& self, uint64_t handle, uint64_t offset, uint64_t length,
                           uint64_t handles_offset, uint64_t handle_count) {

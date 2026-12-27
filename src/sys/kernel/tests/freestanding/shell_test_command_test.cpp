@@ -10,6 +10,7 @@ KTEST(shell_test_unknown_name_escaped, "shell/test") {
 
 KTEST(shell_scheduler_snapshot, "shell/sched") {
     auto help = run_shell("help");
+    KTEST_EXPECT_FALSE(contains(help, "  crash --"));
     KTEST_EXPECT_FALSE(contains(help, "  top --"));
     KTEST_EXPECT_FALSE(contains(help, "  ppeek --"));
     KTEST_EXPECT_FALSE(contains(help, "  ppoke --"));

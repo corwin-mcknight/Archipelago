@@ -109,11 +109,6 @@ uintptr_t active_translation_root() {
     hcf();  // the illegal-instruction handler never returns; this only satisfies [[noreturn]]
 }
 
-[[noreturn]] void trigger_breakpoint() {
-    asm volatile("ebreak");
-    hcf();
-}
-
 void wait_for_interrupt() { asm volatile("wfi"); }
 
 extern "C" void thread_entry_trampoline();

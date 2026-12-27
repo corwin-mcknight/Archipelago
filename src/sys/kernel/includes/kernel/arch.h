@@ -27,9 +27,8 @@ void restore_interrupts(uint64_t flags);
 /// mm layer's bookkeeping; portable code manages address spaces via vm_aspace.
 uintptr_t active_translation_root();
 
-/// Deliberate fault triggers for crash-path testing (shell `crash` command).
+/// Deliberate fault for the invalid-opcode crash test.
 [[noreturn]] void trigger_invalid_opcode();
-[[noreturn]] void trigger_breakpoint();
 
 /// Halt until the next interrupt (hlt / wfi). Call with interrupts enabled.
 void wait_for_interrupt();

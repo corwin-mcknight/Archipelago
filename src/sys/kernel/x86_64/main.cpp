@@ -6,7 +6,6 @@
 #include "kernel/assert.h"
 #include "kernel/config.h"
 #include "kernel/cpu.h"
-#include "kernel/interrupt.h"
 #include "kernel/log.h"
 #include "kernel/mm/early_heap.h"
 #include "kernel/panic.h"
@@ -84,7 +83,6 @@ void core_init(uint32_t core_index, uint32_t lapic_id, bool is_boot_processor) {
 
     if (is_boot_processor) {
         arm_boot_stack_tripwire();
-        g_interrupt_manager.initialize();
         kernel::platform::interrupt_init();
     }
 

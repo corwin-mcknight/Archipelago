@@ -39,7 +39,6 @@ bool dispatch_external_interrupt(::register_frame*) { return false; }
 void interrupt_set_source_enabled(unsigned int, bool) {}
 
 unsigned int console_uart_interrupt_id() { return 0; }
-int console_input_read() { return -1; }
 
 void harness_exit(uint8_t code) {
     if (!kernel::mm::direct_map_ready()) { return; }

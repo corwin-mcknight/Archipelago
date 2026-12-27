@@ -32,8 +32,7 @@ class uart {
         for (char c : s) { write_byte(c); }
     }
     bool transmit_empty();
-    int received_data();
-    char read();
+    int try_read_byte();
 };
 
 }  // namespace driver

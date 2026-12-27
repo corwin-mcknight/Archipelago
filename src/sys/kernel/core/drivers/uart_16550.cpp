@@ -53,10 +53,9 @@ void uart::write_byte(char c) {
     write_raw(c);
 }
 
-int uart::received_data() { return m_healthy && (uart_reg_read(5) & 1); }
 bool uart::transmit_empty() { return m_healthy && (uart_reg_read(5) & 0x20); }
 
-char uart::read() {
-    while (received_data() == 0) {}
-    return (char)uart_reg_read(0);
+int uart::try_read_byte() {
+    if (!m_healthy || (uart_reg_read(5) & 1) == 0) { return -1; }
+    return uart_reg_read(0);
 }

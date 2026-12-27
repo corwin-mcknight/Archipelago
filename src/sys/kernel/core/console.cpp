@@ -30,6 +30,8 @@ Console::LineGuard::~LineGuard() {
     kernel::arch::restore_interrupts(m_flags);
 }
 
+int Console::try_read_char() { return uart.try_read_byte(); }
+
 void Console::write(char c) { uart.write_byte(c); }
 
 void Console::write(ktl::string_view text) { uart.write_string(text); }

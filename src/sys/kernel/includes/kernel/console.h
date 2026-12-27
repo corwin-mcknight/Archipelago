@@ -25,6 +25,7 @@ class Console {
         uint64_t m_flags;
     };
 
+    int try_read_char();  // One unsigned byte, or -1 when no input is available.
     void write(char c);
     void write(ktl::string_view text);
 

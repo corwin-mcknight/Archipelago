@@ -1,4 +1,5 @@
 #include <kernel/mm/vm_aspace.h>
+#include <kernel/obj/channel.h>
 #include <kernel/obj/event.h>
 #include <kernel/obj/socket.h>
 #include <kernel/sched/scheduler.h>
@@ -50,12 +51,21 @@ KTEST_CASE(syscall_socket_partial_page_transfers) {
     thread->set_ipc(buffer);
     constexpr size_t PAGE = KERNEL_MINIMUM_PAGE_SIZE;
 
-    // Exercise rollback on the same cross-page result slot that will receive the socket handles.
+    // Both pair types publish into the same cross-page result slot with different rights.
     KTEST_UNWRAP(pair, buffer.range(PAGE - 8, 16));
+    uint64_t handles[2];
+    KTEST_REQUIRE_EQUAL(sys_channel_create(*thread, PAGE - 8), uint64_t{0});
+    pair.read(handles, sizeof(handles));
+    for (auto handle : handles) {
+        KTEST_EXPECT_TRUE(task->handles().get<Channel>(unpack_handle(handle), Channel::DEFAULT_RIGHTS).is_ok());
+    }
     check_pair_install(pair);
     KTEST_REQUIRE_EQUAL(sys_socket_create(*thread, PAGE - 8), uint64_t{0});
-    uint64_t handles[2];
     pair.read(handles, sizeof(handles));
+    KTEST_REQUIRE_TRUE(task->handles().restrict_rights(unpack_handle(handles[0]), RIGHT_WRITE).is_ok());
+    KTEST_REQUIRE_TRUE(task->handles().restrict_rights(unpack_handle(handles[1]), RIGHT_READ).is_ok());
+    KTEST_EXPECT_EQUAL(sys_socket_read(*thread, handles[0], 0, 1), errc_of(ktl::errc::rights_violation));
+    KTEST_EXPECT_EQUAL(sys_socket_write(*thread, handles[1], 0, 1), errc_of(ktl::errc::rights_violation));
     const size_t offsets[] = {0, PAGE - 16};
     for (size_t offset : offsets) {
         KTEST_UNWRAP(source, buffer.range(offset, PAGE + 32));
@@ -79,7 +89,7 @@ KTEST_CASE(syscall_socket_partial_page_transfers) {
         for (auto byte : tail.next()) { KTEST_REQUIRE_EQUAL(byte, uint8_t{0}); }
     }
     KTEST_EXPECT_EQUAL(sys_socket_write(*thread, handles[0], buffer.size_bytes(), 0), uint64_t{0});
-    KTEST_EXPECT_EQUAL(sys_socket_read(*thread, handles[1], UINT64_MAX, 1), errc_of(ktl::errc::out_of_range));
+    KTEST_EXPECT_EQUAL(sys_socket_read(*thread, handles[0], UINT64_MAX, 1), errc_of(ktl::errc::out_of_range));
 }
 
 KTEST_CASE(syscall_unknown_preserves_exit_boundary) {

@@ -27,13 +27,10 @@ uint32_t g_lapic_counts_per_ms = 0;
 constexpr time_ns_t TICK_NS    = 1'000'000;
 constexpr unsigned int CAL_MS  = 10;
 
-struct lapic_tick_handler : kernel::hal::IInterruptHandler {
-    bool handle_interrupt(register_frame_t*) override {
-        kernel::time::tick();
-        return true;
-    }
-};
-lapic_tick_handler g_timer;
+bool lapic_tick_handler(register_frame_t*) {
+    kernel::time::tick();
+    return true;
+}
 }  // namespace
 
 // The PC console is COM1, reached by port I/O, so nothing needs to be mapped first.
@@ -58,7 +55,7 @@ void timer_init() {
     }
 
     g_lapic_counts_per_ms = counts / CAL_MS;
-    g_interrupt_manager.register_interrupt(kernel::x86::IRQ0, &g_timer, 0);
+    g_interrupt_manager.register_interrupt(kernel::x86::IRQ0, lapic_tick_handler);
     kernel::x86::lapic_timer_start_periodic(kernel::x86::IRQ0, g_lapic_counts_per_ms);
     g_log.info("Time subsystem initialized (LAPIC timer, {0} counts/ms)", g_lapic_counts_per_ms);
 }

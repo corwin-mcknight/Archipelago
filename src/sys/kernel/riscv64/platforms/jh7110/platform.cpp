@@ -19,8 +19,6 @@ constexpr uint64_t TIMEBASE_FREQ_HZ = 4'000'000;
 // run before this.
 void console_init() { uart.init(); }
 
-int console_input_read() { return -1; }
-
 // No debug-exit device on real hardware, and SBI SRST dead-ends in OpenSBI's
 // pm-reset (the PMIC sits on an I2C bus whose clocks U-Boot gates off at EFI
 // handoff). The exit code has nowhere to go, but the contract's intent --
