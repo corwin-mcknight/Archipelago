@@ -51,8 +51,8 @@ def source_paths(config, package):
         shared = os.path.join(packages, "shared")
         if os.path.isdir(shared):
             yield shared
-        if package.live_source_path:
-            yield os.path.join(config.get("source_dir"), package.live_source_path)
+        for path in package.source_dirs:
+            yield os.path.join(config.get("source_dir"), path)
 
 
 def build_identity(config, package):

@@ -1,6 +1,6 @@
 #include <abi/message.h>
+#include <elf/format.h>
 #include <kernel/boot.h>
-#include <kernel/elf.h>
 #include <kernel/log.h>
 #include <kernel/mm/physmap.h>
 #include <kernel/mm/vmo.h>
@@ -208,7 +208,7 @@ KTEST_CASE(coordinator_boot) {
     kernel::testing::UserProgram program;
     program.syscall(ABI_SYS_SLEEP, 100);
     program.syscall(ABI_SYS_EXIT, 0);
-    using namespace kernel::elf;
+    using namespace elf;
     Elf64_Ehdr eh{};
     __builtin_memcpy(eh.e_ident, ELF_MAGIC, sizeof(ELF_MAGIC));
     eh.e_ident[EI_CLASS]     = ELFCLASS64;

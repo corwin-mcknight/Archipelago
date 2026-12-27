@@ -5,8 +5,6 @@
 
 #include <ktl/string_view>
 
-namespace kernel::boot { struct boot_info; }
-
 namespace kernel {
 
 class Console {
@@ -29,7 +27,6 @@ class Console {
 
     void write(char c);
     void write(ktl::string_view text);
-    void init(const boot::boot_info& info);
 
     LineGuard lock_line() { return LineGuard(*this); }
 

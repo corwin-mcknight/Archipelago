@@ -68,10 +68,10 @@ def validate_packages(config: Config, packages: list[Package]) -> list[str]:
             elif pkg.supported and not by_name[dep].supported:
                 errors.append(f"{pkg}: dependency '{dep}' is not available for {pkg.arch}")
 
-        if pkg.supports_live_sources and pkg.live_source_path:
-            live_path = os.path.join(config.get("source_dir"), pkg.live_source_path)
+        for path in pkg.source_dirs:
+            live_path = os.path.join(config.get("source_dir"), path)
             if not os.path.isdir(live_path):
-                errors.append(f"{pkg}: live_source_path '{pkg.live_source_path}' not found at {live_path}")
+                errors.append(f"{pkg}: source directory '{path}' not found at {live_path}")
 
     try:
         TopologicalSorter(dependency_graph(packages, strict=False)).prepare()

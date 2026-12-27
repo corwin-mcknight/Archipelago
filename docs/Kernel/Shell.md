@@ -1,8 +1,7 @@
 # Kernel Shell
 
 The kernel shell is an interactive command interface for developers. It accepts UART serial input on every target and
-polls the legacy i8042/PS/2 keyboard on x86_64 PCs; output is mirrored to the UART and a firmware framebuffer when one
-is available.
+polls the legacy i8042/PS/2 keyboard on x86_64 PCs. All output goes to the serial port.
 It provides diagnostics, testing, memory inspection, and boot flow control from a single prompt.
 
 ## Overview
@@ -36,6 +35,7 @@ Commands use a subcommand structure -- the first word selects a command group, t
 | `handle` | Inspect the handle table |
 | `obj` | Inspect the object type registry |
 | `log` | View the kernel log buffer |
+| `sched` | Inspect threads and scheduling activity. `sched top` prints one snapshot sorted by CPU time. |
 | `boot` | Resume the boot sequence |
 | `harness` | Switch between interactive and protocol mode |
 | `help` | List available commands |

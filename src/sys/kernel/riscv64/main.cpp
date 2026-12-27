@@ -52,7 +52,6 @@ extern "C" [[noreturn]] void _start(void) {
 
     g_log.info("Starting Archipelago ver. {0} (riscv64)", CONFIG_KERNEL_VERSION);
 
-    kernel::boot::snapshot_symbols();
     kernel::boot::init_memory();
 
     const auto& boot_info = kernel::boot::collect();

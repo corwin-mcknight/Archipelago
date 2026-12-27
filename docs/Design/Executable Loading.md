@@ -4,7 +4,7 @@ This architecture is implemented on x86_64 and riscv64.
 ## Goal
 Remove executable ELF loading entirely from the kernel on x86_64 and riscv64. The kernel loads init exactly once through a boot-only path. Init has a minimal non-ELF boot image; there is no syscall for loading this format or any other executable format.
 
-Init uses `lib/elf` to validate bootstrap executables and start the `sys/elf_loader` service from the initrd, then transfers its construction authority to that service. The ELF loader runs in userspace. It prepares memory mappings in a dormant task and asks the kernel to create its initial thread and start it. The kernel validates memory access and launch parameters, but does not interpret executable bytes. ELF metadata used to symbolize the kernel's own crashes is independent of executable loading.
+Init uses `lib/elf` to validate bootstrap executables and start the `sys/elf_loader` service from the initrd, then transfers its construction authority to that service. The ELF loader runs in userspace. It prepares memory mappings in a dormant task and asks the kernel to create its initial thread and start it. The kernel validates memory access and launch parameters, but does not interpret executable bytes.
 
 ## Authority
 Creating, populating, and starting dormant tasks requires an explicit construction capability. Ordinary task handles do not convey construction authority. Init receives the initial authority and can endow the ELF loader with it. The loader does not endow the programs it creates with that capability.

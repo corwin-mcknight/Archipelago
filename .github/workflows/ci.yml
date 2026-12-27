@@ -237,7 +237,7 @@ jobs:
       - name: Bounded parser and data-structure fuzzing
         id: fuzz
         run: |
-          for target in demangle fmt json elf elf-loader rbtree; do
+          for target in fmt json elf-loader rbtree; do
             make host-fuzz "FUZZ=$target" FUZZ_TIME=5 2>&1 | tee "build/ci/fuzz-$target.log"
           done
       - name: Retain sanitizer logs, corpora, and crash reproducers

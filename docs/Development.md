@@ -17,7 +17,7 @@ make clangd ARCH=x86_64         # Generate indexing commands without compiling
 
 **`tools/dev <command>`** selects the checkout's Python runtime and native tools without changing the caller's working directory or shell configuration. Normal Make targets already use this environment. Use the wrapper for direct commands, for example `tools/dev python3 -m plume status`, `tools/dev clang-format -i <file>`, or `tools/dev clangd`.
 
-Hosted tests build for the native macOS or Linux ABI; kernel and userspace packages cross-compile using their freestanding target triples. The compiler, linker, archive, object-copy, and assembler tools come from the configured build environment. macOS host lanes cover ASan/UBSan (`make host-test`), LLVM coverage (`make host-coverage`), libFuzzer (`make host-fuzz FUZZ=demangle FUZZ_TIME=10`), and TSan (`make host-tsan`).
+Hosted tests build for the native macOS or Linux ABI; kernel and userspace packages cross-compile using their freestanding target triples. The compiler, linker, archive, object-copy, and assembler tools come from the configured build environment. macOS host lanes cover ASan/UBSan (`make host-test`), LLVM coverage (`make host-coverage`), libFuzzer (`make host-fuzz FUZZ=fmt FUZZ_TIME=10`), and TSan (`make host-tsan`).
 
 ## Editors, AI tools, and worktrees
 ### clangd
@@ -110,7 +110,7 @@ src/sys/kernel/          Kernel source
     std/                 Freestanding libc replacements
   task/                  Task lifecycle, scheduling, and synchronization primitives
   obj/                   Kernel objects and handle management
-  crash/                 Crash reporting, symbols, and demangling
+  crash/                 Crash reporting and raw backtraces
   elf/                   ELF parsing and loading
   syscalls/              System-call dispatch
   mm/                    Memory management (early heap, PMM)

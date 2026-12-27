@@ -123,7 +123,6 @@ extern "C" [[noreturn]] void _start(void) {
 
     g_log.info("Starting Archipelago ver. {0}", CONFIG_KERNEL_VERSION);
 
-    kernel::boot::snapshot_symbols();
     kernel::boot::resolve_hhdm();
     kernel::platform::watchdog_arm();
     kernel::boot::init_memory();

@@ -1,5 +1,8 @@
+#include <kernel/testing/testing.h>
+
 #include <ktl/ranges>
 #include <ktl/span>
+#include <ktl/string_view>
 
 namespace {
 constexpr int values[] = {10, 20, 30, 40, 50};
@@ -46,3 +49,17 @@ constexpr bool enumerate_then_filter_keeps_index() {
 }
 static_assert(enumerate_then_filter_keeps_index());
 }  // namespace
+
+KTEST(ktl_filtered_views_keep_bounded_references, "ktl/ranges") {
+    // Exercise lazy traversal under ASan with no terminator after the last field.
+    const char raw[]          = {'x', '=', 'a', 'x', '=', 'b'};
+    ktl::string_view fields[] = {"skip", {raw, 3}, "x", {raw + 3, 3}};
+    auto matches              = ktl::views::filter([](ktl::string_view field) { return field.starts_with("x="); });
+    size_t count              = 0;
+    for (auto [i, field] : ktl::span(fields) | matches | ktl::views::enumerate) {
+        KTEST_EXPECT_EQUAL(i, count++);
+        field = field.substr(2);
+    }
+    KTEST_EXPECT_EQUAL(count, 2u);
+    KTEST_EXPECT_TRUE(fields[1] == "a" && fields[2] == "x" && fields[3] == "b");
+}

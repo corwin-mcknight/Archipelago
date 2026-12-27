@@ -167,6 +167,9 @@ $(OBJ_DIR)/%.S.o: %.S
 	@$(MKDIR_P) $(dir $@)
 	@$(CC) $(ARCH_CXXFLAGS) $(ARCH_DEFINES) -g -c $< -o $@
 
+# Only test fixtures construct executable images.
+$(TEST_SRCS:%=$(OBJ_DIR)/%.o): CPPFLAGS += -I $(CURDIR)/../../lib/elf/include
+
 # c++ source
 $(OBJ_DIR)/%.cpp.o: %.cpp
 	@echo -n "+"

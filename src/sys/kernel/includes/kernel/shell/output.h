@@ -57,17 +57,6 @@ class ShellOutput {
         sink_ctx_ = ctx;
     }
 
-    // Emits an SGR escape (color/style). Suppressed in protocol mode so
-    // harness JSON stays byte-clean.
-    void sgr(const char* code) {
-        if (protocol_mode_) { return; }
-        write_char('\x1b');
-        write_char('[');
-        write(code);
-        write_char('m');
-    }
-    void reset_style() { sgr("0"); }
-
    private:
     template <typename... Args> void emit_event(const char* text, const char* fmt, const Args&... args) {
         ktl::fixed_string<512> buffer;

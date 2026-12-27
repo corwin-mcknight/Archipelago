@@ -6,7 +6,7 @@ from typing import Optional
 
 KNOWN_PACKAGE_KEYS = {
     "description", "is_build_tool", "supports_live_sources", "live_source_path",
-    "dependencies", "arches", "varies_by",
+    "dependencies", "arches", "varies_by", "extra_source_paths",
 }
 
 
@@ -26,6 +26,13 @@ class Package:
     dependencies: list = field(default_factory=list)
     arches: list = field(default_factory=list)  # empty = all architectures
     varies_by: list = field(default_factory=list)  # axes this package builds separately for
+    extra_source_paths: list[str] = field(default_factory=list)
+
+    @property
+    def source_dirs(self) -> list[str]:
+        if not self.supports_live_sources or not self.live_source_path:
+            return []
+        return [self.live_source_path, *self.extra_source_paths]
 
     @property
     def supported(self) -> bool:

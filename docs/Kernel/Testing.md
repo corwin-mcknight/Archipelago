@@ -25,6 +25,8 @@ Artifacts land in `build/<arch>/test-artifacts/<module>/<test-name>/`:
 | `events.jsonl` | Structured harness events (one JSON object per line) |
 | `harness.json` | Outcome and ordered attempt history                  |
 
+Crash reports include raw frame addresses over serial. The host harness uses `llvm-addr2line` or `addr2line` with the matching unstripped `kernel.elf` to add names and source locations to `crash.json` and `crash.txt`. Keep the ELF from the same build when diagnosing hardware crashes offline.
+
 ## Writing Tests
 Tests live in `src/sys/kernel/tests/` (unit tests) or alongside the code they test (integration tests).
 
