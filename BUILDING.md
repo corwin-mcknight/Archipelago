@@ -66,15 +66,15 @@ make host-tsan                      # Threaded stress tests under TSan
 Hosted artifacts remain under `build/tools/`; reports and fuzz corpora remain under `build/`. See [Kernel Testing](docs/Kernel/Testing.md) for the test protocol and available lanes.
 
 ## Continuous integration
-[GitHub Actions CI](.github/workflows/ci.yml) defines independent checks for pull requests, pushes to `main`, and manual dispatch. Jobs use native tools through the shared [setup action](.github/actions/setup-native/action.yml), with Ubuntu 24.04 x64 and macOS 15 arm64 runners.
+[GitHub Actions CI](.github/workflows/ci.yml) runs on Ubuntu 24.04 x64 for pull requests, pushes to `main`, and manual dispatch. Jobs install native tools through the shared [setup action](.github/actions/setup-native/action.yml). Use the [hosted test commands](#hosted-tests) above for local macOS validation.
 
-| Check category | Runner and scope |
+| Check category | Scope |
 | --- | --- |
-| **Hosted tests** | Ubuntu and macOS: incremental build and packaging checks, ASan/UBSan suite, registration/RSS and coverage-failure regressions |
-| **Hosted coverage** | Ubuntu: full hosted line coverage with **`COV_MIN=85`** |
-| **QEMU tests** | Ubuntu x86_64/pc and riscv64/virt: boot images, freestanding tests, target indexing; RISC-V also runs the U-Boot boot-chain smoke |
-| **JH7110 build and SD image** | Ubuntu: board-target compilation and image assembly |
-| **ThreadSanitizer and bounded fuzzing** | macOS: both TSan harnesses and all four fuzz targets, with five seconds per target |
+| **Hosted tests** | Incremental build and packaging checks, ASan/UBSan suite, registration/RSS and coverage-failure regressions |
+| **Hosted coverage** | Full hosted line coverage with **`COV_MIN=85`** |
+| **QEMU tests** | Boot images, freestanding tests and target indexing for x86_64/pc and riscv64/virt, plus the RISC-V U-Boot smoke test |
+| **JH7110 build and SD image** | Board-target compilation and image assembly |
+| **ThreadSanitizer and bounded fuzzing** | Both TSan harnesses and all four fuzz targets, with five seconds per target |
 
 The JH7110 job validates compilation and packaging; **physical-board testing remains separate**. The Ubuntu coverage job enforces the 85% threshold and retains its measured coverage report with each run.
 

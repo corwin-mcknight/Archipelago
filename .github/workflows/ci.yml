@@ -22,13 +22,9 @@ env:
 
 jobs:
   hosted:
-    name: Hosted tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: Hosted tests (ubuntu-24.04)
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
@@ -53,7 +49,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: hosted-${{ matrix.os }}
+          name: hosted-ubuntu-24.04
           path: |
             build/ci/
             build/host-test-artifacts/
@@ -67,7 +63,7 @@ jobs:
           CI_JOB_STATUS: ${{ job.status }}
         run: >-
           python3 tools/ci-summary.py --kind host
-          --title 'Hosted tests (${{ matrix.os }})'
+          --title 'Hosted tests (ubuntu-24.04)'
           --results build/host-test-artifacts/harness.json
 
   coverage:
@@ -220,7 +216,7 @@ jobs:
 
   additional-sanitizers:
     name: ThreadSanitizer and bounded fuzzing
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       TSAN_OPTIONS: halt_on_error=1
