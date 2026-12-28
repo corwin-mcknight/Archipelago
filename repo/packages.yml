@@ -26,6 +26,8 @@ sys/kernel:
   description: "The Archipelago kernel"
   supports_live_sources: true
   live_source_path: "sys/kernel"
+  # The coordinator test constructs an ELF fixture without linking the userspace loader.
+  extra_source_paths: ["lib/elf/include"]
   # The kernel compiles board facts in (device addresses, clock rates, load
   # address), so it builds separately per board and carries '^<board>' in its
   # qualifier. Every other package resolves at the arch level and is shared.
@@ -124,7 +126,7 @@ test/kernel-testrunner:
   live_source_path: "."
 
 test/kernel-fuzz:
-  description: "Host fuzz lane (libFuzzer over the demangler)"
+  description: "Host fuzz lane for parsers and data structures"
   is_build_tool: true
   supports_live_sources: true
   live_source_path: "."

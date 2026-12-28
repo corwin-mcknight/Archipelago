@@ -45,19 +45,17 @@ The shell modes require `CONFIG_KERNEL_SHELL`; if it is disabled, boot proceeds 
 `CONFIG_KERNEL_TESTING` enables the shell's test commands without changing the boot mode. The host harness drives those commands through the shell protocol. See [[Testing]] and [[Tasks]].
 
 ## Limine Requests
-The kernel communicates with Limine through request structures placed in the `__limine_requests` linker section (`limine.cpp`).
+The kernel communicates with Limine through request structures placed in the `.limine_requests` section in `boot/limine/limine_boot.cpp`.
 
 | Request | Purpose |
 |---------|---------|
 | HHDM | Higher-Half Direct Map base address |
 | MP | Multiprocessor core information |
 | Memory map | Physical memory ranges and ownership |
-| Executable file | Kernel ELF image used for symbol discovery |
 | Command line | Boot-mode selection |
 | Modules | Initial userspace images and their roles |
 | Device tree | Firmware hardware description; currently consumed by the JH7110 PLIC driver |
 | Date at boot | Initial wall-clock epoch |
-| Framebuffer | First firmware framebuffer and pixel layout |
 | Paging mode (riscv64) | Requires the Sv39 mode implemented by the RISC-V page-table code |
 
 ## First userspace task

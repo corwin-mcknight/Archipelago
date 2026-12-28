@@ -26,7 +26,7 @@ Channel sends fail immediately when the peer queue is full, and receives return 
 
 ### Input and Output
 
-Userspace can write debugging output through `SYS_WRITE` and exchange byte streams through socket handles. The debug write emits bytes from the caller's IPC buffer and has no console object or handle behind it. The kernel ABI has no dedicated standard-stream operations. The userspace file service also uses IPC. See [File Service](File%20Service.md).
+Userspace can write debugging output through `SYS_WRITE` and exchange byte streams through socket handles. The debug write emits bytes from the caller's IPC buffer and has no console object or handle behind it. Each thread buffers its own partial debug line across writes and CPU migrations. A newline or 120 buffered bytes emits one kernel log record. The kernel ABI has no dedicated standard-stream operations. The userspace file service also uses IPC. See [File Service](File%20Service.md).
 
 ## Planned extensions
 

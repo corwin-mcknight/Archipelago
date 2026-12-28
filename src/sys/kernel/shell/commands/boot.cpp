@@ -3,7 +3,7 @@
 #if CONFIG_KERNEL_SHELL
 
 #include <kernel/boot.h>
-#include <kernel/input.h>
+#include <kernel/console.h>
 #include <kernel/log.h>
 #include <kernel/sched/scheduler.h>
 #include <kernel/sched/user_task.h>
@@ -30,13 +30,13 @@ bool drain(ktl::ref<kernel::obj::Socket>& stream) {
 void relay(kernel::sched::ConsoleStreams& streams) {
     using kernel::obj::Socket;
     // This runs on the kernel shell thread itself, so there is only one
-    // keyboard/UART reader. Its sole writer owns all free space in stdin.
+    // UART reader. Its sole writer owns all free space in stdin.
     while (streams.output || streams.error) {
         const bool diagnostic = drain(streams.error);
         const bool output     = drain(streams.output);
         if (!streams.output && !streams.error) { break; }
         for (size_t i = 0; i < 64 && (streams.input->signals() & Socket::SIGNAL_WRITABLE); ++i) {
-            const int next = kernel::input::try_read_char();
+            const int next = kernel::g_console.try_read_char();
             if (next < 0) { break; }
             const char c = static_cast<char>(next);
             if (streams.input->write(&c, 1).is_err()) { break; }

@@ -6,21 +6,25 @@ The kernel schedules **threads from both kernel and userspace tasks** on x86_64 
 
 ### Multicore startup and idle
 
-The boot processor initializes the scheduler and creates an idle thread for each participating core. Each core adopts its own boot context as its idle thread, keeping the existing stack. Secondary cores wait for scheduler initialization, join the scheduler, and start their local timers. An idle core checks the shared queue before waiting for an interrupt. Enqueuing work from a busy core can send a reschedule IPI to wake an idle peer. See [Boot Process](../Kernel/Boot%20Process.md#3-smp-bringup).
+The boot processor initializes the scheduler and creates an idle thread for each participating core. Each core adopts its own boot context as its idle thread, keeping the existing stack. Secondary cores wait for scheduler initialization, join the scheduler, and start their local timers. An idle core checks the shared queue before waiting for an interrupt. The scheduler tracks available idle CPUs in a bit mask under the queue lock. Each new runnable thread claims one available CPU. An idle CPU can take the first wake locally and send reschedule IPIs to distinct idle peers for the rest of a burst. A CPU that checks the queue and finds no eligible thread becomes available again. Local ticks provide a fallback if delivery fails. See [Boot Process](../Kernel/Boot%20Process.md#3-smp-bringup).
 
 ### Yield, block, and preempt
 
 Kernel threads call the scheduler directly. A userspace thread can yield or sleep through the [syscall interface](Syscall%20Interface.md), or block explicitly on object signals or a port. A yield leaves the current thread running if there is no eligible replacement. A blocked thread becomes runnable when its wait is satisfied or its deadline expires.
 
-Every scheduling core has a local tick. The boot core alone advances the shared kernel tick count. Each core's tick checks the shared sleep and timed-wait lists and, when the run queue has work, charges the running thread's timeslice. If the slice expires or idle has work to run, the tick requests preemption. The switch is serviced at an eligible boundary, such as interrupt exit or the outermost preemption-enable, after interrupt and fault nesting and preemption-disable depth have cleared.
+Every scheduling core has a local tick. The boot core alone advances the shared kernel tick count and scans the sleeper and timed-wait lists using a single snapshot of that count. Every core charges its running thread's timeslice when the run queue has work. If the slice expires or idle has work to run, the tick requests preemption. The switch is serviced at an eligible boundary, such as interrupt exit or the outermost preemption-enable, after interrupt and fault nesting and preemption-disable depth have cleared.
+
+Yield and preemption share a rotation path. Selecting a replacement, requeuing the outgoing thread and recording the handoff happen under one acquisition of the scheduler lock. Rotation keeps the runnable population constant and sends no IPI. The scheduler releases the lock with interrupts still masked before transferring execution context and switching stacks. The incoming thread clears the outgoing thread’s `on_cpu` flag only once the old stack is safe.
 
 The low-level context switch saves and restores the kernel's callee-saved context. An interrupted thread already has a register frame on its kernel stack and eventually resumes through the interrupt return path. A syscall can switch through an explicit yield, wait, or exit, and its exit boundary can service pending preemption. The scheduler also activates the incoming task's address space as needed and saves or restores user FP state when switching out of or into a user thread. See [Tasks](../Kernel/Tasks.md#scheduling-and-address-spaces).
 
 ### Wait queues and execution context
 
-Object signal waits, thread joins, and contended kernel mutexes use wait queues. Sleep uses a separate deadline list. The timer also checks deadlines for timed wait-queue entries. A mutex checks its acquisition predicate under the wait-queue lock to close the race between failed acquisition, enqueue, and unlock.
+Object signal waits, thread joins, and contended kernel mutexes use wait queues. Sleep uses a separate deadline list. A timed wait publishes its stack-resident wait node and deadline together under the scheduler and wait-queue locks after checking the predicate, kill flag and deadline. A signal, timeout or kill can claim the node exactly once. The waiter removes any remaining deadline entry before returning. A mutex checks its acquisition predicate under the wait-queue lock to close the race between failed acquisition, enqueue, and unlock.
 
 Per-core execution context tracks IRQ, fault, and syscall nesting and distinguishes preemption control from local IRQ masking. Blocking and voluntary scheduling require preemptible thread context with no locks held. Syscall handlers can block in thread context. See [Kernel Locking](../Kernel/Locking.md).
+
+Thread creation reserves space for runnable, sleeping, timed-wait and terminated threads and for recycled stacks. Each container checks its guaranteed capacity before allocating. Growth allocates replacement storage outside the scheduler lock and rechecks capacity under the lock before moving entries. The deque excludes one block from its guarantee to accommodate a partially consumed front block during rotation.
 
 ### Thread exit and stack protection
 

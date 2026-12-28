@@ -51,7 +51,7 @@ void ipi_enable_local() { asm volatile("csrs sie, %0" ::"r"(SIP_SSIP)); }
 }  // namespace
 
 void kernel::riscv::ipi_init() {
-    g_interrupt_manager.register_interrupt(SUPERVISOR_SOFTWARE_CAUSE, ipi_handler, 0);
+    g_interrupt_manager.register_interrupt(SUPERVISOR_SOFTWARE_CAUSE, ipi_handler);
     ipi_enable_local();
 }
 
@@ -86,7 +86,6 @@ size_t started_core_count() {
     uintptr_t sp;
     asm volatile("mv %0, sp" : "=r"(sp));
     kernel::arch::set_kstack_floor(sp - 48 * 1024);
-    g_log.info("cpu{0} (hart {1}): up", core_index, hartid);
     core.initialized.store(true, ktl::memory_order::release);
 
     while (!kernel::sched::started()) { asm volatile("" ::: "memory"); }
@@ -114,7 +113,6 @@ void kernel::cpu_start_cores() {
     }
     for (size_t i = 0; i < started_core_count(); i++) {
         if (i == boot_info.boot_cpu_index) { continue; }
-        g_log.info("Starting cpu{0} (hart {1})", i, kernel::boot::cpu_hw_id(i));
         kernel::boot::start_cpu(i, hart_entry);
     }
 }

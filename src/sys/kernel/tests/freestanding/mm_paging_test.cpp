@@ -46,24 +46,6 @@ KTEST_CASE(paging_init_destroy_lifecycle) {
     KTEST_EXPECT_FALSE(space.has_root());
 }
 
-// Walk semantics: an unmapped address resolves to nothing through both walk
-// entry points, and a mapped one resolves to the frame with the page offset
-// preserved.
-KTEST_CASE(paging_walk_semantics) {
-    vm_aspace space;
-    KTEST_REQUIRE_TRUE(space.init());
-
-    KTEST_EXPECT_FALSE(space.walk(low_vaddr).has_value());
-    KTEST_EXPECT_FALSE(space.walk_ext(low_vaddr).has_value());
-
-    KTEST_REQUIRE_VALUE(frame, kernel::mm::g_page_frame_allocator.alloc());
-    KTEST_REQUIRE_TRUE(space.map_page(low_vaddr, frame, vm_prot::READ | vm_prot::WRITE));
-    KTEST_EXPECT_VALUE(space.walk(low_vaddr + 0x123), frame + 0x123);
-
-    KTEST_REQUIRE_TRUE(space.unmap_page(low_vaddr).has_value());
-    kernel::mm::g_page_frame_allocator.free(frame);
-}
-
 // Map/walk/unmap round-trip once per protection combination, verifying both the
 // physical resolution and that walk_ext recovers the exact prot the mapping was
 // installed with. x86_64 has no read-enable bit, so READ is always implied.
@@ -85,9 +67,12 @@ KTEST_CASE(paging_prot_and_cache_roundtrip) {
     vm_aspace space;
     KTEST_REQUIRE_TRUE(space.init());
     KTEST_REQUIRE_VALUE(frame, kernel::mm::g_page_frame_allocator.alloc());
+    KTEST_EXPECT_FALSE(space.walk(low_vaddr).has_value());
+    KTEST_EXPECT_FALSE(space.walk_ext(low_vaddr).has_value());
     for (vm_prot_t prot : combos) {
         KTEST_REQUIRE_TRUE(space.map_page(low_vaddr, frame, prot));
         KTEST_EXPECT_VALUE(space.walk(low_vaddr), frame);
+        KTEST_EXPECT_VALUE(space.walk(low_vaddr + 0x123), frame + 0x123);
 
         auto ext = space.walk_ext(low_vaddr);
         KTEST_REQUIRE_TRUE(ext.has_value());

@@ -70,6 +70,12 @@ KTEST_CASE(log_ring_drain_stops_at_in_progress) {
     ring.drain([&](const int&) { n++; });
     KTEST_EXPECT_EQUAL(n, 0);  // ordered: cannot emit past the in-progress slot
 
+    // Unlike drain, a history scan can see a committed message past the hole.
+    ring.for_each(0, [&](int value) {
+        KTEST_EXPECT_EQUAL(value, 200);
+        ++n;
+    });
+    KTEST_EXPECT_EQUAL(n, 1);
     ring.publish(s0);
     int out[4];
     int k = 0;
@@ -82,76 +88,43 @@ KTEST_CASE(log_ring_drain_stops_at_in_progress) {
 // flagging the in-progress slot.
 KTEST_CASE(log_ring_wrap_history_and_crash_scan) {
     log_ring<int, 4> ring;
-    for (int i = 0; i < 6; i++) {
-        uint64_t s;
-        int* p = ring.reserve(s);
-        if (p == nullptr) {
-            ring.drain([](const int&) {});  // make room
-            p = ring.reserve(s);
-        }
-        KTEST_REQUIRE_TRUE(p != nullptr);
-        *p = i;
-        ring.publish(s);
-    }
+    for (int i = 0; i < 4; ++i) { put(ring, i); }
+    ring.drain([](const int&) {});
+    KTEST_REQUIRE_EQUAL(ring.size(), 0u);
+    int expected = 0;
+    ring.for_each(0, [&](int value) { KTEST_EXPECT_EQUAL(value, expected++); });
+    KTEST_EXPECT_EQUAL(expected, 4);
 
-    int vals[8];
-    int n = 0;
-    ring.for_each(0, [&](const int& v) { vals[n++] = v; });
-    KTEST_REQUIRE_TRUE(n >= 1 && n <= 4);
-    for (int i = 1; i < n; i++) { KTEST_REQUIRE_TRUE(vals[i] > vals[i - 1]); }  // strictly increasing
-    KTEST_EXPECT_EQUAL(vals[n - 1], 5);                                         // newest message retained
+    put(ring, 4);
+    put(ring, 5);
+    expected = 2;
+    ring.for_each(0, [&](int value) { KTEST_EXPECT_EQUAL(value, expected++); });
+    KTEST_EXPECT_EQUAL(expected, 6);
 
-    uint64_t sw;
-    int* pw       = ring.reserve(sw);  // WRITING, not published
-    *pw           = 99;
+    // crash_scan permanently claims the ring, so use a fresh one for the pre-wrap case.
+    auto check_crash_scan = [](log_ring<int, 4>& target, int expected_count, int expected_last) {
+        uint64_t seq;
+        int* pending = target.reserve(seq);
+        KTEST_REQUIRE_TRUE(pending != nullptr);
+        *pending      = 99;  // WRITING, not published
 
-    int committed = 0;
-    int inprog    = 0;
-    int last      = -1;
-    ring.crash_scan([&](const int& v, bool in_progress) {
-        if (in_progress) {
-            inprog++;
-        } else {
-            committed++;
-            last = v;
-        }
-    });
-    KTEST_EXPECT_ALL(inprog == 1, committed >= 1, last == 5);
-}
-
-// The crash scan emits committed slots and flags in-progress ones.
-KTEST_CASE(log_ring_crash_scan_flags_in_progress) {
-    log_ring<int, 4> ring;
-    uint64_t s1;
-    put(ring, 7);
-    int* p1    = ring.reserve(s1);
-    *p1        = 8;  // WRITING, not published
-
-    int ready  = 0;
-    int inprog = 0;
-    ring.crash_scan([&](const int&, bool in_progress) {
-        if (in_progress) {
-            inprog++;
-        } else {
-            ready++;
-        }
-    });
-    KTEST_EXPECT_ALL(ready == 1, inprog == 1);
-}
-
-// Flushed slots are RETAINED as history: a drained (all-FLUSHED) ring must still replay the last
-// Capacity messages in order via for_each.
-KTEST_CASE(log_ring_retains_flushed_history) {
-    log_ring<int, 4> ring;
-    for (int i = 0; i < 4; i++) { put(ring, i + 1); }
-    int drained = 0;
-    ring.drain([&](const int&) { drained++; });
-    KTEST_REQUIRE_TRUE(drained == 4 && ring.size() == 0);  // everything FLUSHED, nothing pending
-
-    int vals[8];
-    int n = 0;
-    ring.for_each(0, [&](const int& v) { vals[n++] = v; });
-    KTEST_EXPECT_ALL(n == 4, vals[0] == 1, vals[1] == 2, vals[2] == 3, vals[3] == 4);
+        int committed = 0;
+        int inprog    = 0;
+        int last      = -1;
+        target.crash_scan([&](const int& v, bool in_progress) {
+            if (in_progress) {
+                inprog++;
+            } else {
+                committed++;
+                last = v;
+            }
+        });
+        KTEST_EXPECT_ALL(inprog == 1, committed == expected_count, last == expected_last);
+    };
+    check_crash_scan(ring, 3, 5);
+    log_ring<int, 4> fresh;
+    put(fresh, 7);
+    check_crash_scan(fresh, 1, 7);
 }
 
 // for_each(min_seq) filters below min_seq and returns the one-past-highest cursor.
@@ -170,21 +143,6 @@ KTEST_CASE(log_ring_for_each_min_seq_and_cursor) {
 
     uint64_t c3 = ring.for_each(100, [&](const int&) {});  // past the end
     KTEST_EXPECT_EQUAL((int)c3, 100);
-}
-
-// The history scan skips an in-progress slot but still shows committed neighbors in order.
-KTEST_CASE(log_ring_for_each_skips_in_progress) {
-    log_ring<int, 4> ring;
-    uint64_t s1;
-    put(ring, 10);
-    int* p1 = ring.reserve(s1);
-    *p1     = 20;  // WRITING (in-progress)
-    put(ring, 30);
-
-    int vals[8];
-    int n = 0;
-    ring.for_each(0, [&](const int& v) { vals[n++] = v; });
-    KTEST_EXPECT_ALL(n == 2, vals[0] == 10, vals[1] == 30);
 }
 
 // log_message packs sequence (low 60 bits) and level (top 4) and round-trips, including a

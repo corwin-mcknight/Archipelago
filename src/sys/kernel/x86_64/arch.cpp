@@ -103,11 +103,6 @@ uintptr_t active_translation_root() {
     hcf();  // the #UD handler never returns; this only satisfies [[noreturn]]
 }
 
-[[noreturn]] void trigger_breakpoint() {
-    asm volatile("int $3");
-    hcf();
-}
-
 void wait_for_interrupt() { asm volatile("hlt"); }
 
 extern "C" void thread_entry_trampoline();

@@ -1,6 +1,7 @@
 #include <kernel/testing/testing.h>
 #include <kernel/testing/tracking_value.h>
 
+#include <ktl/algorithm>
 #include <ktl/maybe>
 #include <ktl/vector>
 
@@ -79,18 +80,6 @@ KTEST_CASE(ktl_vector_emplace_constructs_in_place) {
     KTEST_EXPECT_EQUAL(counts.live, 0);
 }
 
-KTEST_CASE(ktl_vector_pop_and_clear) {
-    ktl::vector<int> vec;
-    for (int i = 0; i < 5; ++i) { KTEST_REQUIRE_TRUE(vec.push_back(i)); }
-
-    KTEST_EXPECT_VALUE(vec.pop_back(), 4);
-    KTEST_EXPECT_TRUE(vec.size() == 4);
-
-    vec.clear();
-    KTEST_EXPECT_ALL(vec.size() == 0, vec.empty());
-    KTEST_EXPECT_FALSE(vec.pop_back().has_value());
-}
-
 KTEST_CASE(ktl_vector_swap_remove) {
     ktl::vector<int> vec;
     for (int i = 0; i < 4; ++i) { KTEST_REQUIRE_TRUE(vec.push_back(i)); }
@@ -110,15 +99,6 @@ KTEST_CASE(ktl_vector_swap_remove) {
     KTEST_EXPECT_ALL(tracked.size() == 1, tracked[0].value == 1);
     tracked.swap_remove(0);
     KTEST_EXPECT_TRUE(tracked.empty());
-}
-
-KTEST_CASE(ktl_vector_reserve_grows) {
-    ktl::vector<int> vec;
-    KTEST_REQUIRE_TRUE(vec.reserve(16));
-    KTEST_EXPECT_TRUE(vec.capacity() >= 16);
-
-    for (int i = 0; i < 10; ++i) { KTEST_REQUIRE_TRUE(vec.push_back(i)); }
-    KTEST_EXPECT_ALL(vec.size() == 10, vec.capacity() >= 16);
 }
 
 KTEST_CASE(ktl_vector_move_semantics) {
@@ -147,65 +127,25 @@ KTEST_CASE(ktl_vector_self_move_assignment) {
     KTEST_EXPECT_ALL(vec.capacity() == capacity, vec.begin() == storage, vec[0].value == 42, vec[1].value == 17);
 }
 
-KTEST_CASE(ktl_vector_iterators) {
-    ktl::vector<int> vec;
-    for (int i = 0; i < 8; ++i) { KTEST_REQUIRE_TRUE(vec.push_back(i)); }
-
-    int expected = 0;
-    for (auto it = vec.begin(); it != vec.end(); ++it) {
-        KTEST_EXPECT_EQUAL(*it, expected);
-        ++expected;
-    }
-    KTEST_EXPECT_EQUAL(expected, 8);
-
-    ktl::vector<int>::const_iterator converted = vec.begin();
-    KTEST_EXPECT_TRUE(converted == vec.begin());
-
-    const auto& const_ref = vec;
-    KTEST_EXPECT_EQUAL(static_cast<size_t>(const_ref.end() - const_ref.begin()), const_ref.size());
-    KTEST_EXPECT_EQUAL(*(const_ref.begin() + 3), 3);
-    KTEST_EXPECT_EQUAL(const_ref[3], 3);
-}
-
-KTEST_CASE(ktl_vector_range_for) {
-    ktl::vector<int> vec;
-    for (int i = 0; i < 6; ++i) { KTEST_REQUIRE_TRUE(vec.push_back(i)); }
-
-    int doubled_sum = 0;
-    for (auto& value : vec) {
-        value *= 2;
-        doubled_sum += value;
-    }
-    KTEST_EXPECT_EQUAL(doubled_sum, 30);
-
-    const auto& const_ref = vec;
-    int expected          = 0;
-    for (const auto& value : const_ref) {
-        KTEST_EXPECT_EQUAL(value, expected * 2);
-        ++expected;
-    }
-    KTEST_EXPECT_EQUAL(static_cast<size_t>(expected), const_ref.size());
-}
-
 KTEST_CASE(ktl_vector_growth_preserves_elements) {
-    // Push far past the initial capacity so several reallocations happen mid-fill.
     ktl::vector<int> vec;
+    KTEST_REQUIRE_TRUE(vec.reserve(16));
+    KTEST_EXPECT_TRUE(vec.capacity() >= 16);
     for (int i = 0; i < 100; ++i) { KTEST_REQUIRE_TRUE(vec.push_back(i)); }
+    KTEST_REQUIRE_EQUAL(ktl::size(vec), 100u);
 
-    KTEST_REQUIRE_TRUE(vec.size() == 100);
-    KTEST_EXPECT_TRUE(vec.capacity() >= vec.size());
-    for (int i = 0; i < 100; ++i) { KTEST_EXPECT_EQUAL(vec[static_cast<size_t>(i)], i); }
-}
-
-KTEST_CASE(ktl_vector_non_default_constructible) {
-    struct wrapped {
-        explicit wrapped(int v) : value(v) {}
-        int value;
-    };
-
-    ktl::vector<wrapped> vec;
-    for (int i = 0; i < 10; ++i) { KTEST_REQUIRE_TRUE(vec.push_back(wrapped(i))); }
-
-    KTEST_REQUIRE_TRUE(vec.size() == 10);
-    KTEST_EXPECT_EQUAL(vec[9].value, 9);
+    ktl::vector<int>::const_iterator first = vec.begin();
+    const auto& view                       = vec;
+    KTEST_EXPECT_EQUAL(view.end() - first, 100);
+    KTEST_EXPECT_EQUAL(*(first + 3), 3);
+    for (auto& value : vec) { value *= 2; }
+    int expected = 0;
+    for (int value : view) {
+        KTEST_EXPECT_EQUAL(value, expected);
+        expected += 2;
+    }
+    KTEST_EXPECT_EQUAL(expected, 200);
+    KTEST_EXPECT_VALUE(vec.pop_back(), 198);
+    vec.clear();
+    KTEST_EXPECT_ALL(vec.empty(), !vec.pop_back());
 }

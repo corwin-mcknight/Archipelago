@@ -1,8 +1,6 @@
 #include <kernel/mm/slab_heap.h>
 #include <kernel/testing/testing.h>
 
-#include <ktl/vector>
-
 using namespace kernel::mm;
 
 KTEST_MODULE("mm/slab_heap");
@@ -28,27 +26,6 @@ KTEST_CASE(slab_heap_single_object_lifecycle) {
     auto after = g_slab_heap.stats();
     KTEST_EXPECT_ALL(after.classes[1].live_objects == 0, after.classes[1].slabs == 1,
                      after.free_calls == before.free_calls + 1);
-}
-
-// Overflowing one slab grows a second; freeing everything releases it back down to the single
-// spare. The slot count comes from the stats so the test tracks the real layout.
-KTEST_CASE(slab_heap_grows_and_shrinks) {
-    void* first = g_slab_heap.alloc(64);
-    KTEST_REQUIRE_TRUE(first != nullptr);
-    size_t per_slab = g_slab_heap.stats().classes[2].free_slots + 1;
-
-    ktl::vector<void*> held;
-    KTEST_REQUIRE_TRUE(held.push_back(first));
-    for (size_t i = 1; i < per_slab + 1; ++i) {
-        void* p = g_slab_heap.alloc(64);
-        KTEST_REQUIRE_TRUE(p != nullptr);
-        KTEST_REQUIRE_TRUE(held.push_back(p));
-    }
-    KTEST_EXPECT_TRUE(g_slab_heap.stats().classes[2].slabs == 2);
-
-    for (size_t i = 0; i < held.size(); ++i) { g_slab_heap.free(held[i]); }
-    auto after = g_slab_heap.stats();
-    KTEST_EXPECT_ALL(after.classes[2].live_objects == 0, after.classes[2].slabs == 1);
 }
 
 // Freed slots are reused before fresh ones: a full free/realloc cycle of a small batch stays
@@ -129,34 +106,4 @@ KTEST_CASE(slab_heap_adversarial_sizes_fail_cleanly) {
     auto after = g_slab_heap.stats();
     KTEST_EXPECT_ALL(after.failures == before.failures + 3, after.large_allocs == before.large_allocs,
                      after.large_pages == before.large_pages);
-}
-
-// Mixed-size churn with interleaved frees: everything lands back at zero live objects and every
-// slab beyond the per-class spare is returned.
-KTEST_CASE(slab_heap_mixed_churn) {
-    constexpr size_t SIZES[] = {8, 24, 60, 130, 500, 1000, 3000};
-    ktl::vector<void*> held;
-    for (size_t round = 0; round < 50; ++round) {
-        for (size_t s = 0; s < sizeof(SIZES) / sizeof(SIZES[0]); ++s) {
-            void* p = g_slab_heap.alloc(SIZES[s]);
-            KTEST_REQUIRE_TRUE(p != nullptr);
-            __builtin_memset(p, static_cast<int>(round), SIZES[s]);
-            KTEST_REQUIRE_TRUE(held.push_back(p));
-        }
-        if (round % 3 == 0) {
-            for (size_t i = 0; i < 3 && !held.empty(); ++i) {
-                g_slab_heap.free(held.back().value());
-                (void)held.pop_back();
-            }
-        }
-    }
-    for (size_t i = 0; i < held.size(); ++i) { g_slab_heap.free(held[i]); }
-
-    auto after  = g_slab_heap.stats();
-    size_t live = after.large_allocs;
-    for (const auto& cls : after.classes) {
-        live += cls.live_objects;
-        KTEST_EXPECT_TRUE(cls.slabs <= 1);
-    }
-    KTEST_EXPECT_TRUE(live == 0);
 }

@@ -13,6 +13,7 @@
 #include <ktl/atomic>
 #include <ktl/ref>
 #include <ktl/result>
+#include <ktl/static_vector>
 
 namespace kernel::sched {
 
@@ -95,8 +96,8 @@ class Thread : public kernel::obj::Object {
     // next kernel boundary: the syscall dispatcher and the preemption service check it, blocked
     // threads are woken by the killer, and the wait primitives refuse to park it on a wait whose
     // wake might never come (see wait_queue.cpp).
-    bool killed() const { return m_killed; }
-    void set_killed() { m_killed = true; }
+    bool killed() const { return m_killed.load(ktl::memory_order::relaxed); }
+    void set_killed() { m_killed.store(true, ktl::memory_order::relaxed); }
 
     // Where this thread is parked while BLOCKED on a wait queue, recorded under that queue's lock
     // by block_if and cleared when the thread resumes. This is what lets task kill find and claim
@@ -161,6 +162,9 @@ class Thread : public kernel::obj::Object {
     const ipc_buffer& ipc() const { return m_ipc; }
     void set_ipc(ipc_buffer buffer) { m_ipc = ktl::move(buffer); }
 
+    // Only the owning thread appends to its partial SYS_WRITE line, even across migration.
+    auto& debug_line() { return m_debug_line; }
+
     static ktl::result<void> register_type(kernel::obj::TypeRegistry& registry) {
         using namespace kernel::obj;
         return registry.register_type(TYPE_ID, "thread", RIGHT_READ | RIGHT_WAIT | RIGHT_DUPLICATE);
@@ -170,7 +174,7 @@ class Thread : public kernel::obj::Object {
     // Mutated under the scheduler lock (block_if additionally holds the wait queue's lock).
     thread_state m_state           = thread_state::READY;
     ktl::atomic<bool> m_on_cpu     = false;
-    bool m_killed                  = false;
+    ktl::atomic<bool> m_killed     = false;
     wait_queue* m_parked_queue     = nullptr;
     wait_node* m_parked_node       = nullptr;
     uintptr_t m_kstack_phys        = 0;
@@ -184,6 +188,7 @@ class Thread : public kernel::obj::Object {
     thread_stats m_stats;
     uint64_t m_ready_ts = 0;
     ipc_buffer m_ipc;
+    ktl::static_vector<char, 120> m_debug_line;
     ktl::ref<TaskConstruction> m_construction;
     alignas(kernel::arch::FPU_AREA_ALIGN) uint8_t m_fpu_area[kernel::arch::FPU_AREA_SIZE] = {};
 #ifndef NDEBUG

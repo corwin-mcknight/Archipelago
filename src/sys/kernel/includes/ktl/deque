@@ -27,7 +27,7 @@ template <typename T> class deque {
     };
 
    public:
-    constexpr deque() = default;
+    constexpr deque()              = default;
     deque(const deque&)            = delete;
     deque& operator=(const deque&) = delete;
     deque(deque&& other) noexcept : m_blocks(ktl::move(other.m_blocks)), m_size(other.m_size) { other.m_size = 0; }
@@ -88,13 +88,9 @@ template <typename T> class deque {
     size_t size() const { return m_size; }
     bool empty() const { return m_size == 0; }
 
-    // Kept for the tests that prove reserve()'s no-allocation promise: capacity unchanged
-    // across a burst means no block was appended.
-    size_t capacity() const {
-        size_t total = 0;
-        for (size_t i = 0; i < m_blocks.size(); ++i) { total += m_blocks[i].values.capacity(); }
-        return total;
-    }
+    // Guaranteed population across arbitrary push/pop cycles. The last block absorbs
+    // consumed front slots and is never part of the reservation advertised to callers.
+    size_t capacity() const { return m_blocks.empty() ? 0 : (m_blocks.size() - 1) * k_block_capacity; }
 
     bool reserve(size_t new_capacity) {
         if (new_capacity > SIZE_MAX - (k_block_capacity - 1)) { new_capacity = SIZE_MAX - (k_block_capacity - 1); }

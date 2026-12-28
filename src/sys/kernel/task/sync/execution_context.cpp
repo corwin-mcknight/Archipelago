@@ -40,29 +40,27 @@ void set_deferred_preempt_hook(deferred_preempt_hook hook) { g_preempt_hook = ho
 // The depth counters live per core but belong to the running thread, so every update runs with
 // interrupts off: a tick between locating the core's context and writing it could migrate the
 // thread and land the write on the wrong core.
-class irq_off {
-   public:
-    irq_off() : m_flags(kernel::arch::save_and_disable_interrupts()) {}
-    ~irq_off() { kernel::arch::restore_interrupts(m_flags); }
-
-   private:
-    uint64_t m_flags;
-};
-
 void preempt_disable() {
     irq_off off;
     ++current_execution_context().preempt_depth;
 }
 
+static void enable_preemption_masked(execution_context& context) {
+    if (context.preempt_depth == 0) { panic("preempt_enable: unbalanced enable"); }
+    --context.preempt_depth;
+    service_deferred_preemption(context);
+}
+
 void preempt_enable() {
-    {
-        irq_off off;
-        auto& context = current_execution_context();
-        if (context.preempt_depth == 0) { panic("preempt_enable: unbalanced enable"); }
-        --context.preempt_depth;
-    }
     irq_off off;
-    service_deferred_preemption(current_execution_context());
+    enable_preemption_masked(current_execution_context());
+}
+
+critical_irq_section::~critical_irq_section() {
+    auto& context = current_execution_context();
+    if (context.irq_depth == 0) { panic("critical_irq_section: unbalanced exit"); }
+    --context.irq_depth;
+    enable_preemption_masked(context);
 }
 
 bool preemption_disabled() { return current_execution_context().preempt_depth != 0; }

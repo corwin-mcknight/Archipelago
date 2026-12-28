@@ -42,9 +42,6 @@ struct boot_info {
     uintptr_t physmap_base;
     const memory_range* memory_map;
     size_t memory_map_count;
-    // The kernel's own ELF image, for symbol snapshotting. Need not outlive snapshot_symbols().
-    const void* kernel_elf;
-    size_t kernel_elf_size;
     // Space-delimited kernel command line, or null if the protocol supplied none.
     const char* cmdline;
     // Firmware device tree in flattened-device-tree format. The bootloader-owned
@@ -60,20 +57,6 @@ struct boot_info {
     // protocol (Limine reads the firmware RTC). Zero when the protocol
     // supplied none; consumers then have no wall clock.
     int64_t boot_epoch_seconds;
-    // First framebuffer the boot protocol supplied, already mapped writable in the
-    // kernel half (the kernel page tables clone that mapping, so the pointer stays
-    // valid for the life of the system). Null when the protocol supplied none.
-    void* framebuffer;
-    uint64_t fb_width;
-    uint64_t fb_height;
-    uint64_t fb_pitch;  // bytes per row
-    uint16_t fb_bpp;    // bits per pixel
-    // Bit position of each colour channel's least-significant bit within a pixel,
-    // so a consumer can pack colours for this framebuffer's actual layout (BGR,
-    // RGB, ...) rather than assuming one. Meaningful only when framebuffer is set.
-    uint8_t fb_red_shift;
-    uint8_t fb_green_shift;
-    uint8_t fb_blue_shift;
     // CPUs reported by the boot protocol, densely indexed by list position.
     // Zero when the protocol supplied no CPU list. boot_cpu_index is the boot
     // CPU's position in that list, or SIZE_MAX if the list omits it; it is
@@ -105,10 +88,6 @@ void start_cpu(size_t index, void (*entry)(size_t core_index, uint64_t hw_id));
 // Publish the direct map from boot_info::physmap_base. Must run before any
 // MMIO device (including the riscv64 UART) is touched.
 void resolve_hhdm();
-
-// Snapshot the kernel ELF's symbol table before bootloader memory is
-// recycled; degrades to a warning if the protocol did not supply the image.
-void snapshot_symbols();
 
 // Feed the boot memory map to the PMM and bring up the VMM.
 void init_memory();

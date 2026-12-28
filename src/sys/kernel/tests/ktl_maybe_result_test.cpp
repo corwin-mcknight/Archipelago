@@ -3,7 +3,6 @@
 
 #include <ktl/maybe>
 #include <ktl/result>
-#include <ktl/string_view>
 #include <ktl/utility>
 
 using namespace kernel::testing;
@@ -11,13 +10,13 @@ using namespace kernel::testing;
 // The result suite below keeps its own module name via explicit KTEST.
 KTEST_MODULE("ktl/maybe");
 
+static_assert(!ktl::maybe<int>{} && *ktl::maybe<int>{5} == 5);
+static_assert(static_cast<int>(ktl::errc::oom) == -4);
+static_assert(static_cast<int>(ktl::errc::registry_full) == -9);
+
 KTEST_CASE(ktl_maybe_basic_operations) {
     ktl::maybe<int> empty;
     ktl::maybe<int> value{5};
-
-    KTEST_EXPECT_ALL(!empty.has_value(), value.has_value());
-    KTEST_EXPECT_ALL(static_cast<bool>(value), !static_cast<bool>(empty));
-    KTEST_EXPECT_TRUE(value.value() == 5);
 
     KTEST_EXPECT_VALUE(value.map([](int v) { return v * 2; }), 10);
     KTEST_EXPECT_FALSE(empty.map([](int v) { return v + 1; }).has_value());
@@ -29,14 +28,14 @@ KTEST_CASE(ktl_maybe_basic_operations) {
     KTEST_EXPECT_EQUAL(empty.map_or([](int v) { return v * 3; }, 7), 7);
     KTEST_EXPECT_EQUAL(value.map_or([](int v) { return v * 3; }, 7), 15);
 
-    // expect returns a mutable reference, like value().
-    KTEST_EXPECT_EQUAL(value.expect("value must be present"), 5);
-    value.expect("mutable access") = 6;
-    KTEST_EXPECT_EQUAL(value.value(), 6);
-
-    // reset empties.
+    int seen = 0;
+    value.inspect([&](int& v) { seen = v++; });
+    empty.inspect([&](int) { seen = -1; });
+    KTEST_EXPECT_ALL(seen == 5, value.value() == 6);
+    value.expect("mutable access") = 7;
+    KTEST_EXPECT_EQUAL(*value, 7);
     value.reset();
-    KTEST_EXPECT_FALSE(value.has_value());
+    KTEST_EXPECT_FALSE(value);
 }
 
 KTEST_CASE(ktl_maybe_move_construction) {
@@ -44,26 +43,8 @@ KTEST_CASE(ktl_maybe_move_construction) {
     ktl::maybe<tracking_value> moved_in{ktl::move(tv)};
 
     KTEST_REQUIRE_TRUE(moved_in.has_value());
-    KTEST_EXPECT_ALL(moved_in.value().value == 7, moved_in.value().move_observed, tv.value == -1);
-}
-
-KTEST_CASE(ktl_maybe_inspect_side_effect) {
-    ktl::maybe<int> empty;
-    ktl::maybe<int> value{5};
-
-    int seen = 0;
-    value.inspect([&](int v) { seen = v; });
-    KTEST_EXPECT_EQUAL(seen, 5);
-
-    empty.inspect([&](int) { seen = -1; });
-    KTEST_EXPECT_EQUAL(seen, 5);
-
-    // The non-const overload exposes a mutable reference.
-    value.inspect([](int& v) { v += 1; });
-    KTEST_EXPECT_EQUAL(value.value(), 6);
-
-    // inspect returns the maybe unchanged, so it chains.
-    KTEST_EXPECT_VALUE(value.inspect([](int) {}).map([](int v) { return v + 1; }), 7);
+    const auto& view = moved_in;
+    KTEST_EXPECT_ALL(view->value == 7, (*view).move_observed, tv.value == -1);
 }
 
 KTEST_CASE(ktl_maybe_ref_basics) {
@@ -79,109 +60,34 @@ KTEST_CASE(ktl_maybe_ref_basics) {
     KTEST_EXPECT_EQUAL(x, 7);
 
     KTEST_EXPECT_EQUAL(ref.expect("present"), 7);
-
-    ref.reset();
-    KTEST_EXPECT_FALSE(ref.has_value());
-}
-
-KTEST_CASE(ktl_maybe_ref_combinators) {
-    int x = 5;
-    ktl::maybe<int&> ref{x};
-    ktl::maybe<int&> empty;
-
-    KTEST_EXPECT_VALUE(ref.map([](int& v) { return v * 2; }), 10);
+    KTEST_EXPECT_VALUE(ref.map([](int& v) { return v * 2; }), 14);
     KTEST_EXPECT_FALSE(empty.map([](int& v) { return v * 2; }).has_value());
 
     int seen = 0;
     ref.inspect([&](int& v) { seen = v; });
-    KTEST_EXPECT_EQUAL(seen, 5);
+    KTEST_EXPECT_EQUAL(seen, 7);
 
     int y          = 1;
     auto recovered = empty.or_else([&]() -> ktl::maybe<int&> { return ktl::maybe<int&>(y); });
     KTEST_REQUIRE_TRUE(recovered.has_value());
     KTEST_EXPECT_TRUE(&recovered.value() == &y);
-}
 
-namespace {
-struct point {
-    int x = 0;
-    int y = 0;
-};
-}  // namespace
-
-KTEST_CASE(ktl_maybe_value_round_trip) {
-    ktl::maybe<point> p{point{3, 4}};
-    KTEST_REQUIRE_TRUE(p.has_value());
-
-    // value(), operator* and operator-> all expose the stored value.
-    KTEST_EXPECT_ALL(p.value().x == 3, (*p).y == 4, p->x == 3);
-
-    // Mutation through the non-const accessors round-trips.
-    p.value().x = 10;
-    (*p).y      = 20;
-    p->x += 1;
-
-    const ktl::maybe<point>& const_ref = p;
-    KTEST_REQUIRE_TRUE(const_ref.has_value());
-    KTEST_EXPECT_ALL(const_ref.value().x == 11, (*const_ref).y == 20, const_ref->y == 20);
+    ref.reset();
+    KTEST_EXPECT_FALSE(ref.has_value());
 }
 
 // results with trivially copyable payloads must stay trivially copyable (register-passable).
 static_assert(__is_trivially_copyable(ktl::result<int>));
 static_assert(__is_trivially_copyable(ktl::result<void>));
 
-KTEST(ktl_result_ok_flow, "ktl/result") {
-    auto ok_result = ktl::result<int, const char*>::ok(10);
-
-    KTEST_EXPECT_ALL(ok_result.is_ok(), !ok_result.is_err());
-    KTEST_EXPECT_ALL(ok_result.unwrap() == 10, ok_result.expect("should not fail") == 10);
-}
-
-KTEST(ktl_result_error_flow, "ktl/result") {
-    auto err_result = ktl::result<int, const char*>::err("boom");
-
-    KTEST_EXPECT_ALL(err_result.is_err(), !err_result.is_ok());
-    KTEST_EXPECT_EQUAL(ktl::string_view(err_result.unwrap_err()).compare("boom"), 0);
-}
-
-KTEST(ktl_result_void_basic, "ktl/result") {
-    auto ok = ktl::result<void, int>::ok();
-    KTEST_EXPECT_ALL(ok.is_ok(), !ok.is_err(), static_cast<bool>(ok));
-    ok.expect("void ok must not panic");
-    ok.unwrap();
-
-    auto err = ktl::result<void, int>::err(-4);
-    KTEST_EXPECT_ALL(err.is_err(), !err.is_ok(), !static_cast<bool>(err));
-    KTEST_EXPECT_EQUAL(err.unwrap_err(), -4);
-
-    auto copied = err;
-    KTEST_EXPECT_ALL(copied.is_err(), copied.unwrap_err() == -4);
-}
-
 KTEST(ktl_result_errc_default, "ktl/result") {
-    ktl::result<int> good = ktl::result<int>::ok(3);
-    KTEST_EXPECT_ALL(good.is_ok(), good.unwrap() == 3);
-
+    auto good = ktl::result<int>::ok(3);
+    KTEST_EXPECT_ALL(good.is_ok(), good.expect("ok") == 3, good.unwrap() == 3);
     ktl::result<void> fail = ktl::err(ktl::errc::oom);
-    KTEST_EXPECT_ALL(fail.is_err(), fail.unwrap_err() == ktl::errc::oom);
-
-    // errc values are pinned (inheriting the RESULT_* numbering) so old log output stays decodable.
-    KTEST_EXPECT_EQUAL(static_cast<int>(ktl::errc::oom), -4);
-    KTEST_EXPECT_EQUAL(static_cast<int>(ktl::errc::registry_full), -9);
-}
-
-KTEST(ktl_result_copy_and_move_construction, "ktl/result") {
-    auto ok = ktl::result<int>::ok(41);
-    ktl::result<int> ok_copy(ok);
-    KTEST_EXPECT_ALL(ok_copy.is_ok(), ok_copy.unwrap() == 41);
-    ktl::result<int> ok_moved(ktl::move(ok_copy));
-    KTEST_EXPECT_TRUE(ok_moved.is_ok());
-
-    auto err = ktl::result<int>::err(ktl::errc::oom);
-    ktl::result<int> err_copy(err);
-    KTEST_EXPECT_ALL(err_copy.is_err(), err_copy.unwrap_err() == ktl::errc::oom);
-    ktl::result<int> err_moved(ktl::move(err_copy));
-    KTEST_EXPECT_TRUE(err_moved.is_err());
+    KTEST_EXPECT_ERR(fail, ktl::errc::oom);
+    auto ok = ktl::result<void>::ok();
+    ok.expect("void ok");
+    ok.unwrap();
 }
 
 KTEST(ktl_result_self_move_assignment, "ktl/result") {

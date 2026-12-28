@@ -59,22 +59,22 @@ Architecture-independent tests run as native host executables; QEMU tests exerci
 make host-test                      # Hosted suite with ASan/UBSan
 make host-test TEST=<name>          # One hosted test
 make host-coverage                  # Coverage report and configured gate
-make host-fuzz FUZZ=demangle FUZZ_TIME=10  # Bounded fuzz run
+make host-fuzz FUZZ=fmt FUZZ_TIME=10  # Bounded fuzz run
 make host-tsan                      # Threaded stress tests under TSan
 ```
 
 Hosted artifacts remain under `build/tools/`; reports and fuzz corpora remain under `build/`. See [Kernel Testing](docs/Kernel/Testing.md) for the test protocol and available lanes.
 
 ## Continuous integration
-[GitHub Actions CI](.github/workflows/ci.yml) defines independent checks for pull requests, pushes to `main`, and manual dispatch. Jobs use native tools through the shared [setup action](.github/actions/setup-native/action.yml), with Ubuntu 24.04 x64 and macOS 15 arm64 runners.
+[GitHub Actions CI](.github/workflows/ci.yml) runs on Ubuntu 24.04 x64 for pull requests, pushes to `main`, and manual dispatch. Jobs install native tools through the shared [setup action](.github/actions/setup-native/action.yml). Use the [hosted test commands](#hosted-tests) above for local macOS validation.
 
-| Check category | Runner and scope |
+| Check category | Scope |
 | --- | --- |
-| **Hosted tests** | Ubuntu and macOS: Plume/environment selfchecks, ASan/UBSan suite, registration/RSS and coverage-failure regressions |
-| **Hosted coverage** | Ubuntu: full hosted line coverage with **`COV_MIN=85`** |
-| **QEMU tests** | Ubuntu x86_64/pc and riscv64/virt: boot images, freestanding tests, target indexing; RISC-V also runs the U-Boot boot-chain smoke |
-| **JH7110 build and SD image** | Ubuntu: board-target compilation and image assembly |
-| **ThreadSanitizer and bounded fuzzing** | macOS: both TSan harnesses and all six fuzz targets, with five seconds per target |
+| **Hosted tests** | Incremental build and packaging checks, ASan/UBSan suite, registration/RSS and coverage-failure regressions |
+| **Hosted coverage** | Full hosted line coverage with **`COV_MIN=85`** |
+| **QEMU tests** | Boot images, freestanding tests and target indexing for x86_64/pc and riscv64/virt, plus the RISC-V U-Boot smoke test |
+| **JH7110 build and SD image** | Board-target compilation and image assembly |
+| **ThreadSanitizer and bounded fuzzing** | Both TSan harnesses and all four fuzz targets, with five seconds per target |
 
 The JH7110 job validates compilation and packaging; **physical-board testing remains separate**. The Ubuntu coverage job enforces the 85% threshold and retains its measured coverage report with each run.
 
@@ -87,7 +87,7 @@ make uboot-test
 make install 'ARCH=riscv64^jh7110'
 ```
 
-Use `ARCH=x86_64` for the other QEMU lane. **`QEMU_JOBS` controls guest workers**, independently of Plume's `--jobs` package-build concurrency. Timeout values are seconds; retries cover infrastructure/timeouts rather than assertion failures. Omitted controls retain the local harness defaults. Both `make test` and `make test-verbose` accept these variables; direct Plume commands expose corresponding `--qemu-*` options. Additional checks use `make host-tsan` and `make host-fuzz FUZZ=<target> FUZZ_TIME=5` for `demangle`, `fmt`, `json`, `elf`, `elf-loader`, and `rbtree`.
+Use `ARCH=x86_64` for the other QEMU lane. **`QEMU_JOBS` controls guest workers**, independently of Plume's `--jobs` package-build concurrency. Timeout values are seconds; retries cover infrastructure/timeouts rather than assertion failures. Omitted controls retain the local harness defaults. Both `make test` and `make test-verbose` accept these variables; direct Plume commands expose corresponding `--qemu-*` options. Additional checks use `make host-tsan` and `make host-fuzz FUZZ=<target> FUZZ_TIME=5` for `fmt`, `json`, `elf-loader`, and `rbtree`.
 
 Jobs retain artifacts for **14 days**: native setup/build/test logs under `build/ci/`, hosted and QEMU JUnit/JSON/console/crash results, kernel symbols and compilation databases, coverage summaries/profiles, fuzz corpora/reproducers, and boot/SD images. Result/log uploads run even when a preceding check fails so available diagnostics remain reviewable. Check the workflow run's artifact list for each runner or target.
 
@@ -141,7 +141,7 @@ Packages gated to one architecture declare `arches:` in `repo/packages.yml` and 
 
 ### Running Interactively
 
-`make shell` boots the built ISO headless with the serial console on stdio. `make run` opens the x86_64 display window; native macOS QEMU provides a Cocoa display. `make debug` starts QEMU paused with its GDB stub on `127.0.0.1:1234`. These are interactive commands for an attended terminal; unattended checks use `make test` or `make uboot-test`. See [Development](docs/Development.md#debugging) for symbols, source breakpoints, and debugger attachment.
+`make shell` boots the built ISO headless with the serial console on stdio. `make run` opens a QEMU window on x86_64. Kernel output goes to the serial terminal. `make debug` starts QEMU paused with its GDB stub on `127.0.0.1:1234`. These are interactive commands for an attended terminal; unattended checks use `make test` or `make uboot-test`. See [Development](docs/Development.md#debugging) for symbols, source breakpoints, and debugger attachment.
 All three build first and launch QEMU for the active target -- on riscv64 that includes the EDK2 firmware and SCSI CD-ROM plumbing automatically.
 
 #### Using the userspace shell

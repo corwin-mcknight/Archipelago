@@ -28,7 +28,6 @@ doctor:
 
 selfcheck:
 	@$(DEV) $(PYTHON) -m plume.selfcheck
-	@$(DEV) $(PYTHON) tools/environment-selfcheck.py
 
 build:
 	@$(PLUME) build $(TARGET_ARGS)
@@ -75,17 +74,15 @@ host-test:
 host-coverage:
 	@$(DEV) $(PYTHON) tools/host-coverage.py $(if $(COV_MIN),--min $(COV_MIN),) $(TEST)
 
-# Periodic/on-demand lane, not the inner loop. FUZZ_TIME caps wall-clock (default 30s); crashes land
-# under build/host-fuzz/ as repro files. No seed corpus/dict -- coverage feedback finds the
-# 2-byte "_Z" prefix in well under a second; add a dict if a deeper target ever needs steering.
-# LSan is disabled: it is unreliable on musl and the target allocates nothing, so the at-exit check
-# only ever flags libFuzzer's own retained corpus state.
+# Crashes land under build/host-fuzz/ as repro files. LSan is unreliable on musl.
+FUZZ ?= fmt
+FUZZ_TIME ?= 30
 host-fuzz:
 	@$(PLUME) build $(TARGET_ARGS) test/kernel-fuzz
-	@mkdir -p build/host-fuzz/$(if $(FUZZ),$(FUZZ),demangle)/corpus
-	@ASAN_OPTIONS=detect_leaks=0 $(DEV) build/tools/kernel-fuzz/fuzz-$(if $(FUZZ),$(FUZZ),demangle) \
-		-artifact_prefix=build/host-fuzz/$(if $(FUZZ),$(FUZZ),demangle)/ \
-		-max_total_time=$(if $(FUZZ_TIME),$(FUZZ_TIME),30) build/host-fuzz/$(if $(FUZZ),$(FUZZ),demangle)/corpus
+	@mkdir -p build/host-fuzz/$(FUZZ)/corpus
+	@ASAN_OPTIONS=detect_leaks=0 $(DEV) build/tools/kernel-fuzz/fuzz-$(FUZZ) \
+		-artifact_prefix=build/host-fuzz/$(FUZZ)/ \
+		-max_total_time=$(FUZZ_TIME) build/host-fuzz/$(FUZZ)/corpus
 
 # Periodic/on-demand lane: real-thread stress over lock-free KTL data structures under TSan. A TSan
 # report (data race / missing synchronization) aborts with nonzero exit.

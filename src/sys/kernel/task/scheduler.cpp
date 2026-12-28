@@ -36,90 +36,101 @@ constinit ktl::atomic<bool> g_started{false};
 
 // Pop the first thread whose previous core has finished switching it out; one still on-cpu rotates
 // to the back so no core ever waits on another inside the lock.
-ktl::maybe<ktl::ref<Thread>> pop_locked(ktl::deque<ktl::ref<Thread>>& queue) {
-    for (size_t n = queue.size(); n > 0; --n) {
-        auto thread = queue.pop_front();
+ktl::maybe<ktl::ref<Thread>> pick_next_locked() {
+    for (size_t n = g_run_queue.size(); n > 0; --n) {
+        auto thread = g_run_queue.pop_front();
         if (!(*thread)->on_cpu()) { return thread; }
-        bool ok = queue.push_back(ktl::move(*thread));
+        bool ok = g_run_queue.push_back(ktl::move(*thread));
         ensure(ok, "pick: run queue push failed despite reservation");
     }
     return ktl::maybe<ktl::ref<Thread>>();
 }
 
-ktl::maybe<ktl::ref<Thread>> pick_next_locked() { return pop_locked(g_run_queue); }
+// Under g_sched_lock, set bits are idle CPUs that have not yet been asked to pick
+// work. Each enqueue claims one bit until that CPU checks the queue again. The
+// tick remains a fallback if delivery fails or another CPU takes the work first.
+uint64_t g_available_idle = 0;
 
-bool has_runnable_locked() { return g_run_queue.size() != 0; }
+// An idle CPU waking sleepers can take the first one on interrupt exit.
+constexpr size_t claim_idle_cpu(uint64_t& available, size_t self) {
+    size_t target = (available & (1ull << self)) ? self : __builtin_ctzll(available);
+    available &= ~(1ull << target);
+    return target;
+}
 
-// A core parked in wait_for_interrupt() would otherwise notice new work only at its next tick. An
-// idle pusher (the tick waking a sleeper) picks the thread up itself at interrupt exit, so it
-// kicks nobody.
+static_assert([] {
+    uint64_t available = 0b10110;
+    return claim_idle_cpu(available, 2) == 2 && claim_idle_cpu(available, 2) == 1 &&
+           claim_idle_cpu(available, 2) == 4 && available == 0;
+}());
+
 void kick_idle_core_locked() {
-    size_t self = kernel::arch::current_core_index();
-    if (g_cpus[self].current.get() == g_cpus[self].idle.get()) { return; }
-    for (size_t i = 0; i < CONFIG_MAX_CORES; i++) {
-        auto& c = g_cpus[i];
-        if (i == self || !c.current || c.current.get() != c.idle.get()) { continue; }
-        kernel::arch::send_reschedule_ipi(i);
-        return;
+    if (!g_available_idle) { return; }
+    size_t self   = kernel::arch::current_core_index();
+    size_t target = claim_idle_cpu(g_available_idle, self);
+    if (target != self) { kernel::arch::send_reschedule_ipi(target); }
+}
+
+// Commit the choice under the same lock that removed next from the FIFO.
+void prepare_switch_locked(cpu_sched& c, ktl::ref<Thread> next, switch_reason reason) {
+    Thread* outgoing = c.current.get();
+    uint64_t now     = kernel::arch::timestamp();
+    c.current->stats().cpu_cycles += now - c.last_switch_ts;
+    c.last_switch_ts = now;
+
+    next->stats().scheduled += 1;
+    uint32_t core = (uint32_t)kernel::arch::current_core_index();
+    if (next->stats().last_core != core && next->stats().last_core != thread_stats::NO_CORE) {
+        next->stats().migrations += 1;
+    }
+    next->stats().last_core = core;
+    if (next->ready_ts() != 0) {
+        uint64_t lat = now - next->ready_ts();
+        next->stats().lat_total_cycles += lat;
+        if (lat > next->stats().lat_max_cycles) { next->stats().lat_max_cycles = lat; }
+        next->set_ready_ts(0);
+    }
+
+    g_stats.switches += 1;
+    c.switches += 1;
+    switch (reason) {
+        case switch_reason::PREEMPT: g_stats.preempts += 1; break;
+        case switch_reason::YIELD: g_stats.yields += 1; break;
+        case switch_reason::BLOCK: g_stats.block_switches += 1; break;
+        case switch_reason::SLEEP: g_stats.sleep_switches += 1; break;
+        case switch_reason::EXIT: g_stats.exit_switches += 1; break;
+        case switch_reason::NONE:
+        default: break;
+    }
+    trace_push(trace_kind::SWITCH, reason, c.current->id(), next->id());
+
+    // Rotation and idle handoff leave the outgoing thread RUNNING until this point.
+    // A blocked thread may already be READY if another CPU won the wake race.
+    if (outgoing->state() == thread_state::RUNNING) { outgoing->set_state(thread_state::READY); }
+    next->set_state(thread_state::RUNNING);
+    next->reset_slice();
+    next->set_on_cpu(true);
+    assert(c.previous.get() == nullptr, "prepare_switch: unfinished previous switch");
+    c.previous = ktl::move(c.current);
+    c.current  = ktl::move(next);
+    if (c.current.get() == c.idle.get()) {
+        g_available_idle |= 1ull << core;
+    } else {
+        g_available_idle &= ~(1ull << core);
     }
 }
 
-// Interrupts must be disabled and no lock held. Returns when this thread is next switched in.
-void switch_to(ktl::ref<Thread> next, switch_reason reason) {
-    assert(!kernel::synchronization::preemption_disabled(), "switch_to: preemption disabled");
-    auto& c          = cur_cpu();
-    Thread* outgoing = c.current.get();
+// Interrupts stay masked across the handoff. Save lockdep state after dropping
+// g_sched_lock so it cannot migrate with the outgoing thread.
+void switch_context(cpu_sched& c) {
+    assert(!kernel::synchronization::preemption_disabled(), "switch_context: preemption disabled");
+    Thread* outgoing = c.previous.get();
     auto& execution  = kernel::synchronization::current_execution_context();
     outgoing->set_syscall_depth(execution.syscall_depth);
 #ifndef NDEBUG
     outgoing->set_held_lock_count(execution.held_count);
     for (size_t i = 0; i < execution.held_count; ++i) { outgoing->held_locks()[i] = execution.held[i]; }
 #endif
-    {
-        sched_guard guard(g_sched_lock);
-        uint64_t now = kernel::arch::timestamp();
-        c.current->stats().cpu_cycles += now - c.last_switch_ts;
-        c.last_switch_ts = now;
-
-        next->stats().scheduled += 1;
-        uint32_t core = (uint32_t)kernel::arch::current_core_index();
-        if (next->stats().last_core != core && next->stats().last_core != thread_stats::NO_CORE) {
-            next->stats().migrations += 1;
-        }
-        next->stats().last_core = core;
-        if (next->ready_ts() != 0) {
-            uint64_t lat = now - next->ready_ts();
-            next->stats().lat_total_cycles += lat;
-            if (lat > next->stats().lat_max_cycles) { next->stats().lat_max_cycles = lat; }
-            next->set_ready_ts(0);
-        }
-
-        g_stats.switches += 1;
-        c.switches += 1;
-        switch (reason) {
-            case switch_reason::PREEMPT: g_stats.preempts += 1; break;
-            case switch_reason::YIELD: g_stats.yields += 1; break;
-            case switch_reason::BLOCK: g_stats.block_switches += 1; break;
-            case switch_reason::SLEEP: g_stats.sleep_switches += 1; break;
-            case switch_reason::EXIT: g_stats.exit_switches += 1; break;
-            case switch_reason::NONE:
-            default: break;
-        }
-        trace_push(trace_kind::SWITCH, reason, c.current->id(), next->id());
-
-        // Callers park or re-queue the outgoing thread before switching; only the idle handoff
-        // paths leave it RUNNING (idle is never re-queued), so demote it here to keep reported
-        // state truthful.
-        if (outgoing->state() == thread_state::RUNNING) { outgoing->set_state(thread_state::READY); }
-        next->set_state(thread_state::RUNNING);
-        next->reset_slice();
-        next->set_on_cpu(true);
-        assert(c.previous.get() == nullptr, "switch_to: unfinished previous switch");
-        c.previous = ktl::move(c.current);
-        c.current  = ktl::move(next);
-    }
-    // After the unlock: lockdep attributes the lock to the thread id at acquire and checks it at
-    // release, so the identity changes hands only once nothing is held.
     kernel::synchronization::set_current_thread_id(c.current->id());
     execution.syscall_depth = c.current->syscall_depth();
 #ifndef NDEBUG
@@ -254,49 +265,67 @@ void make_ready(ktl::ref<Thread> thread) {
 void schedule_out(switch_reason reason) {
     kernel::synchronization::assert_blocking_allowed("schedule_out: scheduling is forbidden in this context");
     kernel::synchronization::assert_no_locks_held("schedule_out: scheduling while holding a lock");
-    ktl::ref<Thread> next;
+    auto& c = cur_cpu();
     {
         sched_guard guard(g_sched_lock);
         auto picked = pick_next_locked();
-        next        = picked.has_value() ? ktl::move(*picked) : cur_cpu().idle;
+        prepare_switch_locked(c, picked.has_value() ? ktl::move(*picked) : c.idle, reason);
     }
-    switch_to(ktl::move(next), reason);
+    switch_context(c);
 }
+
+namespace {
+// Both entry points mask interrupts. Rotate only when another thread can run.
+void rotate(switch_reason reason) {
+    auto& c = cur_cpu();
+    {
+        sched_guard guard(g_sched_lock);
+        bool idle = c.current.get() == c.idle.get();
+        if (!idle && reason == switch_reason::YIELD) { c.current->stats().yields += 1; }
+        auto picked = pick_next_locked();
+        if (!picked) {
+            if (idle) { g_available_idle |= 1ull << kernel::arch::current_core_index(); }
+            return;
+        }
+        if (!idle) {
+            if (reason == switch_reason::PREEMPT) { c.current->stats().preemptions += 1; }
+            c.current->set_ready_ts(kernel::arch::timestamp());
+            // A rotation adds no runnable work. The outgoing thread is also
+            // ineligible on another CPU until sched_finish_switch clears on_cpu.
+            ensure(g_run_queue.push_back(c.current), "rotate: run queue push failed despite reservation");
+        }
+        prepare_switch_locked(c, ktl::move(*picked), reason);
+    }
+    switch_context(c);
+}
+
+// All deferred-preemption hooks run with interrupts masked. A killed thread
+// inside a syscall must first unwind its kernel locks at the dispatch boundary.
+void service_pending_preemption() {
+    auto& c = cur_cpu();
+    if (c.current->killed() && kernel::synchronization::current_execution_context().syscall_depth == 0) {
+        exit_current();
+    }
+    rotate(switch_reason::PREEMPT);
+}
+}  // namespace
 
 void yield() {
     kernel::synchronization::assert_blocking_allowed("yield: scheduling is forbidden in this context");
     kernel::synchronization::assert_no_locks_held("yield: scheduling while holding a lock");
-    uint64_t flags = kernel::arch::save_and_disable_interrupts();
-    ktl::ref<Thread> next;
-    {
-        sched_guard guard(g_sched_lock);
-        auto& c = cur_cpu();
-        if (c.current.get() != c.idle.get()) { c.current->stats().yields += 1; }
-        // Nothing else runnable: keep going. Bouncing through idle would requeue this thread, kick
-        // another core for it, and switch twice to land back here.
-        auto picked = pick_next_locked();
-        if (picked.has_value()) {
-            if (c.current.get() != c.idle.get()) {
-                c.current->set_state(thread_state::READY);
-                c.current->set_ready_ts(kernel::arch::timestamp());
-                bool ok = push_runnable_locked(c.current);
-                ensure(ok, "yield: run queue push failed despite reservation");
-            }
-            next = ktl::move(*picked);
-        }
-    }
-    if (next) { switch_to(ktl::move(next), switch_reason::YIELD); }
-    kernel::arch::restore_interrupts(flags);
+    kernel::synchronization::irq_off off;
+    rotate(switch_reason::YIELD);
 }
 
-void on_tick() {
-    if (!g_started.load(ktl::memory_order::acquire)) { return; }
+void on_tick(bool advanced_time) {
+    if (!started()) { return; }
     sched_guard guard(g_sched_lock);
     auto& c = cur_cpu();
-    // Wake due sleepers and expired timed waits first so a woken thread can be this tick's
-    // switch target. Every core's tick runs the scans; the lists are shared.
-    wake_due_sleepers();
-    wake_due_timed_waits();
+    if (advanced_time) {
+        ktime_t now = kernel::time::now();
+        wake_due_sleepers(now);
+        wake_due_timed_waits(now);
+    }
     bool idle_running = (c.current.get() == c.idle.get());
     // A killed thread gets the preemption request even with an empty run queue: the backstop in
     // service_pending_preemption is what stops a killed compute loop that never syscalls, and
@@ -305,47 +334,9 @@ void on_tick() {
         kernel::synchronization::request_preemption();
         return;
     }
-    if (!has_runnable_locked()) { return; }
+    if (g_run_queue.empty()) { return; }
     if (!idle_running && c.current->decrement_slice() > 0) { return; }
     kernel::synchronization::request_preemption();
-}
-
-void service_pending_preemption() {
-    if (!g_started.load(ktl::memory_order::acquire)) { return; }
-    // switch_to must run with interrupts masked (see yield/schedule_out). This hook is reached from
-    // preempt_enable on the plain critical_section path, where interrupts are still enabled, so an
-    // unmasked switch could be re-entered by a timer tick mid-switch. Nesting-safe for the already-
-    // masked interrupt_exit/fault_exit callers.
-    uint64_t flags = kernel::arch::save_and_disable_interrupts();
-    ktl::ref<Thread> next;
-    bool exit_now = false;
-    {
-        sched_guard guard(g_sched_lock);
-        auto& c  = cur_cpu();
-        // A killed thread that never syscalls would otherwise run user code forever between ticks.
-        // Only when no syscall is in flight: mid-syscall the thread may hold kernel locks it must
-        // release on its way out, and the dispatcher's own boundary check exits it lock-free. With
-        // syscall depth zero and this hook eligible to run, the interrupted context is user code,
-        // which holds nothing.
-        exit_now = c.current->killed() && c.current.get() != c.idle.get() &&
-                   kernel::synchronization::current_execution_context().syscall_depth == 0;
-        if (!exit_now) {
-            auto picked = pick_next_locked();
-            if (picked.has_value()) {
-                if (c.current.get() != c.idle.get()) {
-                    c.current->stats().preemptions += 1;
-                    c.current->set_state(thread_state::READY);
-                    c.current->set_ready_ts(kernel::arch::timestamp());
-                    bool ok = push_runnable_locked(c.current);
-                    ensure(ok, "service_pending_preemption: run queue push failed despite reservation");
-                }
-                next = ktl::move(*picked);
-            }
-        }
-    }
-    if (exit_now) { exit_current(); }
-    if (next) { switch_to(ktl::move(next), switch_reason::PREEMPT); }
-    kernel::arch::restore_interrupts(flags);
 }
 
 [[noreturn]] void exit_current() {
@@ -392,10 +383,8 @@ void join_secondary(uint32_t core_index) {
 }
 
 [[noreturn]] void idle_loop() {
-    // Tick preemption (on_tick) switches threads in and out automatically, but idle itself is
-    // never preempted into -- it has to cooperatively yield to hand the CPU to a newly-ready
-    // thread. yield() is a fast no-op when the run queue is empty, so this still spends most of
-    // its time halted in-between.
+    // Check once before halting. Both timer and reschedule interrupts can pick
+    // work on interrupt exit, including in the window between yield and halt.
     while (true) {
         yield();
         kernel::arch::wait_for_interrupt();

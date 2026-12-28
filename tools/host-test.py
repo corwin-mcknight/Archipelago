@@ -1,88 +1,89 @@
 #!/usr/bin/env python3
-"""Host transport for the shared harness protocol.
-
-Launches the fork-per-test host runner, streams its merged stdout/stderr through the tier-agnostic
-Aggregator, mirrors everything to console.log, and writes events.jsonl / harness.json. Sanitizer
-failures are configured to abort (so the runner can attribute them to the crashing test).
-
-Usage: host-test.py [test_name ...]   # no names => run all host-tier tests
-"""
+"""Stream the fork-per-test runner to the console log and hosted reports."""
 
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness_protocol import Aggregator, parse_line, write_junit
+from harness_protocol import TestResult, write_summary
 
-RUNNER = os.path.join("build", "tools", "kernel-testrunner", "host-test-runner")
-ARTIFACTS = os.path.join("build", "host-test-artifacts")
+RUNNER = Path("build/tools/kernel-testrunner/host-test-runner")
+ARTIFACTS = Path("build/host-test-artifacts")
+PREFIX = "@@HARNESS "
+
+
+def capture(stream):
+    with (ARTIFACTS / "console.log").open("w") as console, (ARTIFACTS / "events.jsonl").open("w") as events:
+        for line in stream:
+            console.write(line)
+            stripped = line.strip()
+            if stripped.startswith(PREFIX):
+                try:
+                    event = json.loads(stripped[len(PREFIX):])
+                except json.JSONDecodeError:
+                    pass
+                else:
+                    print(json.dumps(event), file=events)
+                    yield event
+                    continue
+            sys.stdout.write(line)
+
+
+def aggregate(events):
+    results = {}
+    current = None
+    for event in events:
+        kind = event.get("event")
+        if kind == "error" and current:
+            current.failures.append(event.get("message", ""))
+        if kind not in ("test_start", "test_end", "test_meta"):
+            continue
+        name = event.get("name", "?")
+        result = results.setdefault(name, TestResult(name, "host"))
+        if kind == "test_start":
+            current = result
+            result.outcome = "incomplete"
+        elif kind == "test_meta":
+            result.diagnostics.update({k: v for k, v in event.items() if k not in ("event", "name")})
+        else:
+            current = None
+            result.outcome = "pass" if event.get("status") == "pass" else "fail"
+            result.duration_ns = event.get("duration_ns")
+            reason = event.get("reason")
+            if reason and result.outcome == "fail" and reason not in result.failures:
+                result.failures.append(reason)
+    for result in results.values():
+        if result.outcome == "incomplete":
+            result.outcome = "fail"
+            result.failures.append("no test_end (test crashed or hung)")
+    return list(results.values())
 
 
 def main(argv):
-    if not os.path.exists(RUNNER):
+    if not RUNNER.exists():
         print(f"host-test: runner not found at {RUNNER}", file=sys.stderr)
         print("  build it first: python3 -m plume build test/kernel-testrunner", file=sys.stderr)
         return 2
 
-    os.makedirs(ARTIFACTS, exist_ok=True)
-
-    env = dict(os.environ)
-    # Make sanitizer failures abort (a signal) rather than _exit, so the parent runner attributes them
-    # to the crashing test instead of leaving a dangling result.
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
     env.setdefault("ASAN_OPTIONS", "abort_on_error=1:detect_leaks=0")
     env.setdefault("UBSAN_OPTIONS", "abort_on_error=1:print_stacktrace=1")
+    with subprocess.Popen([RUNNER.resolve(), *argv], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, env=env) as proc:
+        results = aggregate(capture(proc.stdout))
 
-    agg = Aggregator("host")
-    console_path = os.path.join(ARTIFACTS, "console.log")
-    events_path = os.path.join(ARTIFACTS, "events.jsonl")
-
-    proc = subprocess.Popen(
-        [os.path.abspath(RUNNER)] + list(argv),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        env=env,
-    )
-
-    with open(console_path, "w") as console, open(events_path, "w") as events:
-        for line in proc.stdout:
-            console.write(line)
-            ev = parse_line(line)
-            if ev is not None:
-                events.write(json.dumps(ev) + "\n")
-                agg.feed_event(ev)
-            else:
-                # Non-harness output (sanitizer reports, the runner's summary) is echoed live.
-                sys.stdout.write(line)
-    proc.wait()
-
-    agg.finalize()
-    total, passed, failed = agg.counts()
-
-    harness = {
-        "tier": "host",
-        "total": total,
-        "passed": passed,
-        "failed": failed,
-        "runner_returncode": proc.returncode,
-        "results": [r.to_dict() for r in agg.results],
-    }
-    with open(os.path.join(ARTIFACTS, "harness.json"), "w") as f:
-        json.dump(harness, f, indent=2)
-    write_junit(harness["results"], os.path.join(ARTIFACTS, "junit.xml"), "host")
-
-    for r in agg.results:
-        if r.outcome != "pass":
-            print(f"  FAIL {r.name}")
-            for msg in r.failures:
+    passed, failed = write_summary(ARTIFACTS / "harness.json", "host", results, runner_returncode=proc.returncode)
+    for result in results:
+        if result.outcome != "pass":
+            print(f"  FAIL {result.name}")
+            for msg in result.failures:
                 print(f"        {msg}")
-
-    print(f"\nhost tier: {passed}/{total} passed, {failed} failed")
+    print(f"\nhost tier: {passed}/{len(results)} passed, {failed} failed")
     print(f"artifacts: {ARTIFACTS}/")
-    # The runner crashing (nonzero rc with no failures parsed) is itself a failure.
-    return 0 if (failed == 0 and proc.returncode == 0) else 1
+    return int(bool(failed or proc.returncode))
 
 
 if __name__ == "__main__":

@@ -24,11 +24,6 @@ __attribute__((used, section(".limine_requests"))) static volatile struct limine
 __attribute__((used, section(".limine_requests"))) static volatile struct limine_memmap_request memmap_request = {
     .id = LIMINE_MEMMAP_REQUEST, .revision = 0, .response = nullptr};
 
-__attribute__((
-    used,
-    section(".limine_requests"))) static volatile struct limine_executable_file_request executable_file_request = {
-    .id = LIMINE_EXECUTABLE_FILE_REQUEST, .revision = 0, .response = nullptr};
-
 __attribute__((used, section(".limine_requests"))) static volatile struct limine_executable_cmdline_request
     executable_cmdline_request = {.id = LIMINE_EXECUTABLE_CMDLINE_REQUEST, .revision = 0, .response = nullptr};
 
@@ -48,10 +43,6 @@ __attribute__((used, section(".limine_requests"))) static volatile struct limine
 __attribute__((used,
                section(".limine_requests"))) static volatile struct limine_date_at_boot_request date_at_boot_request = {
     .id = LIMINE_DATE_AT_BOOT_REQUEST, .revision = 0, .response = nullptr};
-
-__attribute__((used,
-               section(".limine_requests"))) static volatile struct limine_framebuffer_request framebuffer_request = {
-    .id = LIMINE_FRAMEBUFFER_REQUEST, .revision = 0, .response = nullptr};
 
 #if defined(__riscv)
 // Pin the paging mode: the riscv64 paging code assumes a 3-level Sv39 walk and
@@ -237,11 +228,6 @@ const boot_info& collect() {
     translate_memmap();
     translate_modules();
 
-    if (executable_file_request.response != nullptr && executable_file_request.response->executable_file != nullptr) {
-        g_info.kernel_elf      = executable_file_request.response->executable_file->address;
-        g_info.kernel_elf_size = executable_file_request.response->executable_file->size;
-    }
-
     if (executable_cmdline_request.response != nullptr) {
         g_info.cmdline = executable_cmdline_request.response->cmdline;
     }
@@ -250,24 +236,6 @@ const boot_info& collect() {
 
     if (date_at_boot_request.response != nullptr) {
         g_info.boot_epoch_seconds = date_at_boot_request.response->timestamp;
-    }
-
-    if (framebuffer_request.response != nullptr && framebuffer_request.response->framebuffer_count > 0) {
-        const auto* fb = framebuffer_request.response->framebuffers[0];
-        // Some firmware publishes a placeholder framebuffer when no display is
-        // connected. Do not turn that into a present framebuffer: consumers use
-        // a non-null address as the availability signal.
-        if (fb != nullptr && fb->address != nullptr && fb->width != 0 && fb->height != 0 && fb->pitch != 0 &&
-            fb->bpp != 0) {
-            g_info.framebuffer    = fb->address;
-            g_info.fb_width       = fb->width;
-            g_info.fb_height      = fb->height;
-            g_info.fb_pitch       = fb->pitch;
-            g_info.fb_bpp         = fb->bpp;
-            g_info.fb_red_shift   = fb->red_mask_shift;
-            g_info.fb_green_shift = fb->green_mask_shift;
-            g_info.fb_blue_shift  = fb->blue_mask_shift;
-        }
     }
 
 #if defined(__riscv)

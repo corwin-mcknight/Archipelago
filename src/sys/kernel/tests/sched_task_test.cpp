@@ -31,6 +31,7 @@ KTEST_CASE(sched_task_kernel_task_singleton_and_handles) {
     KTEST_UNWRAP(id, a->handles().emplace<Event>(RIGHT_READ | RIGHT_SIGNAL));
     KTEST_EXPECT_EQUAL(a->handles().count(), before + 1);
     KTEST_EXPECT_TRUE(a->handles().close(id).is_ok());
+    KTEST_EXPECT_EQUAL(a->handles().count(), before);
 }
 
 // Thread membership: add, snapshot, remove, and remove-absent over one task.

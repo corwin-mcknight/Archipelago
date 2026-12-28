@@ -1,6 +1,5 @@
 #pragma once
 
-#include <stddef.h>
 #include <stdint.h>
 
 // What the kernel needs from the board, as opposed to from the CPU.
@@ -42,12 +41,6 @@ void interrupt_set_source_enabled(unsigned int id, bool enabled);
 /// Interrupt-manager id for the board's console UART, discovered from firmware.
 /// Zero means the board has no routed UART interrupt description.
 unsigned int console_uart_interrupt_id();
-
-/// Return one byte of board-local console input, or -1 when none is ready. PC
-/// polls its legacy i8042 keyboard here; boards whose console is UART-only
-/// return -1. This is deliberately nonblocking so the shared input layer can
-/// arbitrate between the UART and local devices.
-int console_input_read();
 
 /// Bring up the board's kernel tick source. Called once by the boot CPU after
 /// the interrupt manager is up and interrupts are enabled, since the timer
@@ -93,12 +86,5 @@ uint64_t firmware_fenced_memory_base();
 /// Ask the firmware or board to reset the machine. Returns only if the board
 /// has no reset path, so callers must handle coming back.
 void reboot();
-
-/// Write the CPU data cache back to physical memory over [vaddr, vaddr+bytes),
-/// so a device that reads DRAM directly -- a non-coherent display or DMA engine
-/// -- sees the CPU's writes instead of stale memory. A no-op on cache-coherent
-/// machines (the QEMU targets). vaddr must lie in the physical map; the board
-/// implementation derives the physical line addresses from it.
-void dcache_clean_range(const void* vaddr, size_t bytes);
 
 }  // namespace kernel::platform

@@ -9,6 +9,8 @@ import platform
 import shlex
 import shutil
 
+from plume.stamp import file_digest
+
 
 TOOL_DEFAULTS = {"CC": "clang", "CXX": "clang++", "LD": "ld.lld", "AS": "nasm",
                  "AR": "llvm-ar", "OBJCOPY": "llvm-objcopy", "MAKE": "make"}
@@ -27,11 +29,7 @@ def _executable_digest(path, metadata):
     at an unchanged path even when the caller preserves size and modification time.
     The content digest identifies custom compiler builds with unchanged versions.
     """
-    digest = hashlib.sha256()
-    with open(path, "rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return file_digest(path)
 
 
 def executable_identity(command):
@@ -43,6 +41,18 @@ def executable_identity(command):
     stat = os.stat(path)
     metadata = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
     return {"command": command, "path": path, "content": _executable_digest(path, metadata)}
+
+
+def source_paths(config, package):
+    """Roots shared by content stamps and recipe-based object invalidation."""
+    packages = os.path.join(config.get("repo_path"), "packages")
+    yield os.path.join(packages, package.category, package.name)
+    if package.supports_live_sources:
+        shared = os.path.join(packages, "shared")
+        if os.path.isdir(shared):
+            yield shared
+        for path in package.source_dirs:
+            yield os.path.join(config.get("source_dir"), path)
 
 
 def build_identity(config, package):
@@ -58,18 +68,15 @@ def build_identity(config, package):
                 "flags": {key: config.get(key.lower(), os.environ.get(key, "")) for key in FLAG_KEYS}}
     if not package.is_build_tool:
         identity["config"] = config.build_hash
-    roots = [Path(config.get("repo_path")) / "packages" / package.category / package.name]
-    if package.supports_live_sources and package.live_source_path:
-        roots.append(Path(config.get("source_dir")) / package.live_source_path)
     recipes = []
-    for root in roots:
+    for root in map(Path, source_paths(config, package)):
         for path in sorted(root.rglob("*")):
             if path.is_file() and (path.name == "Makefile" or path.suffix == ".mk"):
-                recipes.append((str(path.relative_to(root)), hashlib.sha256(path.read_bytes()).hexdigest()))
+                recipes.append((str(path.relative_to(root)), file_digest(path)))
     if not package.is_build_tool and "lib/crt" in package.dependencies:
         for name in ("arch.mk", "user.mk"):
             path = Path(config.get("sysroot")) / "usr/lib" / name
             if path.is_file():
-                recipes.append((name, hashlib.sha256(path.read_bytes()).hexdigest()))
+                recipes.append((name, file_digest(path)))
     identity["recipes"] = recipes
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]

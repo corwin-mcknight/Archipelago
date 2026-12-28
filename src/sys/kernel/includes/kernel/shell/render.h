@@ -8,8 +8,6 @@
 #include <ktl/ref>
 #include <ktl/vector>
 
-// Display helpers shared by the scheduler-inspection shell commands (sched, top).
-
 namespace kernel::shell {
 
 inline const char* state_name(kernel::sched::thread_state s) {

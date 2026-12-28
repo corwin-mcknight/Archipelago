@@ -39,7 +39,6 @@ bool dispatch_external_interrupt(::register_frame*) { return false; }
 void interrupt_set_source_enabled(unsigned int, bool) {}
 
 unsigned int console_uart_interrupt_id() { return 0; }
-int console_input_read() { return -1; }
 
 void harness_exit(uint8_t code) {
     if (!kernel::mm::direct_map_ready()) { return; }
@@ -54,9 +53,6 @@ void timestamp_calibrate() {}
 
 // The firmware memory map is complete; nothing is fenced off.
 uint64_t firmware_fenced_memory_base() { return 0; }
-
-// QEMU presents a cache-coherent machine, so DMA sees CPU writes with no flush.
-void dcache_clean_range(const void*, size_t) {}
 
 // virt has no watchdog device.
 void watchdog_arm() {}

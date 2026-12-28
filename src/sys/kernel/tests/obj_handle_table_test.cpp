@@ -1,4 +1,3 @@
-#include <kernel/sched/task.h>
 #include <kernel/testing/test_objects.h>
 #include <kernel/testing/testing.h>
 
@@ -7,36 +6,7 @@ using namespace kernel::obj;
 
 KTEST_MODULE_WITH_INIT("obj/handle_table", handle_table_init);
 
-static void handle_table_init() {
-    register_all_test_types();
-    kernel::sched::Task::register_type(g_type_registry).expect("task type registration failed");
-}
-
-KTEST_CASE(obj_handle_table_emplace_and_get) {
-    HandleTable table;
-    KTEST_UNWRAP(id, table.emplace<TestObjA>(RIGHTS_ALL));
-    KTEST_EXPECT_ALL(id.is_valid(), table.count() == 1);
-    KTEST_UNWRAP(got, table.get<TestObjA>(id));
-    KTEST_EXPECT_TRUE(got->type_id() == TEST_TYPE_A);
-}
-
-KTEST_CASE(obj_handle_table_close_invalidates) {
-    HandleTable table;
-    KTEST_UNWRAP(id, table.emplace<TestObjA>(RIGHTS_ALL));
-    KTEST_REQUIRE_TRUE(table.is_valid(id));
-    KTEST_EXPECT_TRUE(table.close(id).is_ok());
-    KTEST_EXPECT_ALL(!table.is_valid(id), table.count() == 0);
-}
-
-KTEST_CASE(obj_handle_table_close_destroys_object) {
-    bool destroyed = false;
-    HandleTable table;
-    KTEST_UNWRAP(id, table.emplace<TestObjA>(RIGHTS_ALL, &destroyed));
-    KTEST_EXPECT_TRUE(table.get<TestObjA>(id).is_ok());
-    KTEST_EXPECT_FALSE(destroyed);
-    KTEST_EXPECT_TRUE(table.close(id).is_ok());
-    KTEST_EXPECT_TRUE(destroyed);
-}
+static void handle_table_init() { register_all_test_types(); }
 
 KTEST_CASE(obj_handle_table_lookups_pin_object_after_close) {
     bool destroyed = false;
@@ -49,6 +19,7 @@ KTEST_CASE(obj_handle_table_lookups_pin_object_after_close) {
     KTEST_REQUIRE_TRUE(table.close(id).is_ok());
     KTEST_UNWRAP(reused, table.emplace<TestObjB>(RIGHT_READ));
     KTEST_REQUIRE_EQUAL(reused.index, id.index);
+    KTEST_EXPECT_ALL(reused.generation != id.generation, !table.is_valid(id), table.is_valid(reused));
     KTEST_EXPECT_ERR(table.get<TestObjA>(id), ktl::errc::handle_invalid);
     KTEST_EXPECT_ALL(!destroyed, typed->type_id() == TEST_TYPE_A, verified.object.get() == typed.get());
 
@@ -75,15 +46,6 @@ KTEST_CASE(obj_handle_table_take_moves_reference) {
 
     taken.object.reset();
     KTEST_EXPECT_TRUE(destroyed);
-}
-
-KTEST_CASE(obj_handle_table_generation_counter) {
-    HandleTable table;
-    KTEST_UNWRAP(id1, table.emplace<TestObjA>(RIGHTS_ALL));
-    KTEST_EXPECT_TRUE(table.close(id1).is_ok());
-    KTEST_UNWRAP(id2, table.emplace<TestObjA>(RIGHTS_ALL));
-    KTEST_EXPECT_ALL(id1.index == id2.index, id1.generation != id2.generation, !table.is_valid(id1),
-                     table.is_valid(id2));
 }
 
 KTEST_CASE(obj_handle_table_snapshot_appends_live_metadata) {
@@ -118,14 +80,6 @@ KTEST_CASE(obj_handle_table_snapshot_appends_live_metadata) {
     KTEST_EXPECT_EQUAL(snapshots[1].rights, RIGHT_SIGNAL);
     KTEST_EXPECT_EQUAL(snapshots[1].type_id, TEST_TYPE_B);
     KTEST_EXPECT_EQUAL(snapshots[1].object_id, replacement->id());
-}
-
-KTEST_CASE(obj_handle_table_duplicate_ands_rights) {
-    HandleTable table;
-    KTEST_UNWRAP(src, table.emplace<TestObjA>(RIGHT_READ | RIGHT_WRITE | RIGHT_DUPLICATE));
-    KTEST_UNWRAP(dup, table.duplicate(src, RIGHT_READ));
-    KTEST_UNWRAP(verified, table.verify(dup, 0));
-    KTEST_EXPECT_ALL(verified.rights == RIGHT_READ, table.count() == 2);
 }
 
 // Duplication is itself a capability enforced by the table, not just by syscall dispatch: a
@@ -164,15 +118,6 @@ KTEST_CASE(obj_handle_table_invalid_handle) {
     HandleTable table;
     KTEST_EXPECT_FALSE(table.is_valid(HandleId::invalid()));
     KTEST_EXPECT_ERR(table.get<TestObjA>(HandleId::invalid()), ktl::errc::handle_invalid);
-}
-
-KTEST_CASE(obj_handle_table_global_emplace) {
-    auto& handles = kernel::sched::kernel_task()->handles();
-    size_t before = handles.count();
-    KTEST_UNWRAP(id, handles.emplace<TestObjA>(RIGHTS_ALL));
-    KTEST_EXPECT_TRUE(handles.count() == before + 1);
-    KTEST_EXPECT_TRUE(handles.close(id).is_ok());
-    KTEST_EXPECT_TRUE(handles.count() == before);
 }
 
 // Rights outside the type's registered valid_rights contract are rejected, not clamped --

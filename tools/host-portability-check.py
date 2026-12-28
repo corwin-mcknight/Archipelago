@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import platform
 import resource
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -48,33 +49,22 @@ KTEST_WITH_FLAGS(native_registry_signal, "native", kernel::testing::KTEST_FLAG_E
     __builtin_trap();
 }
 ''')
-        objects = []
         sources = [KERNEL / "tests/ktl_ref_overflow_test.cpp", fixture, KERNEL / "core/std/stdlib.cpp",
                    KERNEL / "tests/runner/pmm_free_fixture.cpp", KERNEL / "mm/pmm.cpp", KERNEL / "mm/physmap.cpp",
                    KERNEL / "task/sync/execution_context.cpp", KERNEL / "task/sync/lockdep.cpp"]
-        for index, source in enumerate(sources):
-            obj = directory / f"amplifier-{index}.o"
-            subprocess.run([*amplifier, "-c", str(source), "-o", str(obj)], check=True)
-            objects.append(str(obj))
-        harness = directory / "harness.o"
-        subprocess.run([*common, *includes, "-c", str(KERNEL / "tests/runner/host_runner.cpp"),
-                        "-o", str(harness)], check=True)
+        subprocess.run([*amplifier, "-c", *sources], cwd=directory, check=True)
         linker = [] if platform.system() == "Darwin" else [
             "-fuse-ld=lld", f"-Wl,-T,{KERNEL / 'tests/runner/ktests_brackets.ld'}"]
         runner = directory / "runner"
-        subprocess.run([*common, *objects, str(harness), *linker, "-o", str(runner)], check=True)
+        subprocess.run([*common, *includes, KERNEL / "tests/runner/host_runner.cpp",
+                        *directory.glob("*.o"), *linker, "-o", runner], check=True)
         env = dict(os.environ, ASAN_OPTIONS="abort_on_error=1:detect_leaks=0",
                    UBSAN_OPTIONS="abort_on_error=1:print_stacktrace=1")
         result = subprocess.run([str(runner)], env=env, capture_output=True, text=True, check=True)
         events = [json.loads(line.removeprefix("@@HARNESS ")) for line in result.stdout.splitlines()
                   if line.startswith("@@HARNESS ")]
-        errors = {}
-        for event in events:
-            if event["event"] == "test_start":
-                current = event["name"]
-                errors[current] = []
-            elif event["event"] == "error":
-                errors[current].append(event["message"])
+        aggregate = runpy.run_path(str(ROOT / "tools/host-test.py"))["aggregate"]
+        errors = {r.name: r.failures for r in aggregate(events)}
         assertion = '"quoted"\\\n\r\t  (= ' + '\x01' * 200 + ')  at fixture:79'
         assert errors["native_registry_assertion"] == [assertion], errors
         panics = {

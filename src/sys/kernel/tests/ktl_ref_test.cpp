@@ -20,82 +20,40 @@ struct test_target {
 
 }  // namespace
 
-KTEST_CASE(ktl_ref_construction_and_access) {
-    // Default-constructed ref is null.
-    ktl::ref<test_target> null_ref;
-    KTEST_EXPECT_ALL(!null_ref, null_ref.get() == nullptr);
-
-    // make_ref creates with refcount 1; -> and * reach the object.
-    bool destroyed = false;
-    auto r         = ktl::make_ref<test_target>(&destroyed);
-    KTEST_EXPECT_ALL(static_cast<bool>(r), r.get() != nullptr, r.ref_count() == 1, !destroyed);
-    KTEST_EXPECT_ALL(r->destroyed == &destroyed, (*r).destroyed == &destroyed);
-}
-
 KTEST_CASE(ktl_ref_copy_lifecycle) {
     bool destroyed = false;
-    auto r1        = ktl::make_ref<test_target>(&destroyed);
+    auto owner     = ktl::make_ref<test_target>(&destroyed);
+    KTEST_REQUIRE_TRUE(owner && owner.ref_count() == 1);
+    KTEST_EXPECT_ALL(owner->destroyed == &destroyed, (*owner).destroyed == &destroyed);
     {
-        auto r2 = r1;
-        KTEST_EXPECT_ALL(r1.ref_count() == 2, r2.ref_count() == 2, r1.get() == r2.get(), !destroyed);
-        KTEST_EXPECT_TRUE(r1 == r2);
+        auto copy  = owner;
+        auto moved = ktl::move(copy);
+        KTEST_EXPECT_ALL(!copy, moved == owner, owner.ref_count() == 2);
     }
-    // Dropping one copy leaves the object alive; releasing the last reference destroys it.
-    KTEST_EXPECT_ALL(r1.ref_count() == 1, !destroyed);
-    r1.reset();
-    KTEST_EXPECT_TRUE(destroyed);
-}
-
-KTEST_CASE(ktl_ref_move_transfers_ownership) {
-    bool destroyed = false;
-    auto r1        = ktl::make_ref<test_target>(&destroyed);
-    auto r2        = ktl::move(r1);
-    KTEST_EXPECT_ALL(!r1, static_cast<bool>(r2), r2.ref_count() == 1, !destroyed);
-}
-
-KTEST_CASE(ktl_ref_release_destroys) {
-    // Scope exit drops the last reference.
-    bool destroyed = false;
-    {
-        auto scoped = ktl::make_ref<test_target>(&destroyed);
-        KTEST_EXPECT_FALSE(destroyed);
-    }
-    KTEST_EXPECT_TRUE(destroyed);
-
-    // reset() drops it explicitly and nulls the handle.
-    destroyed = false;
-    auto r    = ktl::make_ref<test_target>(&destroyed);
-    r.reset();
-    KTEST_EXPECT_ALL(!r, r.get() == nullptr, destroyed);
+    KTEST_EXPECT_ALL(owner.ref_count() == 1, !destroyed);
+    owner.reset();
+    KTEST_EXPECT_ALL(!owner, owner.get() == nullptr, destroyed);
 }
 
 KTEST_CASE(ktl_ref_copy_assignment) {
-    bool d1 = false, d2 = false;
-    auto r1 = ktl::make_ref<test_target>(&d1);
-    auto r2 = ktl::make_ref<test_target>(&d2);
-    KTEST_EXPECT_TRUE(!(r1 == r2));  // distinct objects compare unequal
-    r1 = r2;
-    KTEST_EXPECT_ALL(d1, !d2, r1.get() == r2.get(), r1.ref_count() == 2);
+    bool first = false, second = false;
+    {
+        auto a = ktl::make_ref<test_target>(&first);
+        auto b = ktl::make_ref<test_target>(&second);
+        KTEST_EXPECT_FALSE(a == b);
+        a = b;
+        KTEST_EXPECT_ALL(first, !second, a.get() == b.get(), a.ref_count() == 2);
+    }
+    KTEST_EXPECT_TRUE(second);
 }
 
 KTEST_CASE(ktl_ref_self_assignment_safe) {
-    bool destroyed = false;
-    auto r         = ktl::make_ref<test_target>(&destroyed);
-    auto* rp       = &r;
-    *rp            = r;
-    KTEST_EXPECT_ALL(!destroyed, r.ref_count() == 1);
-}
-
-KTEST_CASE(ktl_ref_self_move_assignment) {
-    bool destroyed = false;
-    auto r         = ktl::make_ref<test_target>(&destroyed);
-    KTEST_REQUIRE_TRUE(static_cast<bool>(r));
+    bool destroyed     = false;
+    auto r             = ktl::make_ref<test_target>(&destroyed);
     const auto* target = r.get();
-
     auto* alias        = &r;
-    r                  = ktl::move(*alias);
-
+    *alias             = r;
+    KTEST_REQUIRE_TRUE(!destroyed && r.get() == target && r.ref_count() == 1);
+    r = ktl::move(*alias);
     KTEST_EXPECT_ALL(!destroyed, r.get() == target, r.ref_count() == 1);
-    r.reset();
-    KTEST_EXPECT_TRUE(destroyed);
 }

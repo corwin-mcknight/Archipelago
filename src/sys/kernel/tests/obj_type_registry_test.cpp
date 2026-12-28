@@ -6,15 +6,6 @@ using namespace kernel::obj;
 
 KTEST_MODULE("obj/type_registry");
 
-// Registration succeeds and the entry is retrievable by id with its rights intact.
-KTEST_CASE(obj_type_registry_register_and_lookup) {
-    TypeRegistry registry;
-    KTEST_REQUIRE_TRUE(registry.register_type(10, "test_type", RIGHTS_ALL).is_ok());
-    auto by_id = registry.lookup(10);
-    KTEST_REQUIRE_TRUE(by_id.has_value());
-    KTEST_EXPECT_ALL(by_id.value().id == 10, by_id.value().valid_rights == RIGHTS_ALL);
-}
-
 // Re-registering an existing id or an existing name both fail with already_registered.
 KTEST_CASE(obj_type_registry_duplicate_registration_fails) {
     TypeRegistry registry;
@@ -27,9 +18,11 @@ KTEST_CASE(obj_type_registry_duplicate_registration_fails) {
 KTEST_CASE(obj_type_registry_multiple_types_and_misses) {
     TypeRegistry registry;
     KTEST_REQUIRE_TRUE(registry.register_type(1, "alpha", RIGHT_READ).is_ok());
-    KTEST_REQUIRE_TRUE(registry.register_type(2, "beta", RIGHT_WRITE).is_ok());
+    KTEST_REQUIRE_TRUE(registry.register_type(2, "beta", RIGHTS_ALL).is_ok());
     KTEST_REQUIRE_TRUE(registry.register_type(3, "gamma", RIGHT_SIGNAL).is_ok());
     KTEST_EXPECT_TRUE(registry.count() == 3);
+    KTEST_REQUIRE_VALUE(by_id, registry.lookup(2));
+    KTEST_EXPECT_ALL(by_id.id == 2, by_id.valid_rights == RIGHTS_ALL);
     KTEST_EXPECT_TRUE(!registry.lookup(999).has_value());
 }
 

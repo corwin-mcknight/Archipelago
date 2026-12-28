@@ -6,12 +6,8 @@ import re
 from graphlib import TopologicalSorter, CycleError
 
 from plume.config import Config
-from plume.package import Package
-
-KNOWN_PACKAGE_KEYS = {
-    "description", "is_build_tool", "supports_live_sources",
-    "live_source_path", "dependencies", "arches", "varies_by",
-}
+from plume.package import Package, KNOWN_PACKAGE_KEYS
+from plume.universe import dependency_graph
 
 # Axes a package may declare it builds separately for. A package listing an
 # axis gets that axis in its qualifier and workdir; packages listing nothing
@@ -72,23 +68,13 @@ def validate_packages(config: Config, packages: list[Package]) -> list[str]:
             elif pkg.supported and not by_name[dep].supported:
                 errors.append(f"{pkg}: dependency '{dep}' is not available for {pkg.arch}")
 
-        if pkg.supports_live_sources and pkg.live_source_path:
-            live_path = os.path.join(config.get("source_dir"), pkg.live_source_path)
+        for path in pkg.source_dirs:
+            live_path = os.path.join(config.get("source_dir"), path)
             if not os.path.isdir(live_path):
-                errors.append(f"{pkg}: live_source_path '{pkg.live_source_path}' not found at {live_path}")
-
-    # Check for circular dependencies
-    graph = {}
-    for pkg in packages:
-        deps = set()
-        for dep_name in pkg.dependencies:
-            if dep_name in by_name:
-                deps.add(by_name[dep_name])
-        graph[pkg] = deps
+                errors.append(f"{pkg}: source directory '{path}' not found at {live_path}")
 
     try:
-        sorter = TopologicalSorter(graph)
-        list(sorter.static_order())
+        TopologicalSorter(dependency_graph(packages, strict=False)).prepare()
     except CycleError as e:
         errors.append(f"circular dependency detected: {e}")
 

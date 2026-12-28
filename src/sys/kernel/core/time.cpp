@@ -12,8 +12,9 @@ time_ns_t kernel::time::_anchor_ns                          = 0;
 
 // Every scheduling core ticks for preemption; only the boot core advances kernel time.
 void kernel::time::tick() {
-    if (kernel::sched::on_boot_core()) { _now.fetch_add(1, ktl::memory_order::relaxed); }
-    kernel::sched::on_tick();
+    bool boot = kernel::sched::on_boot_core();
+    if (boot) { _now.fetch_add(1, ktl::memory_order::relaxed); }
+    kernel::sched::on_tick(boot);
 }
 ktime_t kernel::time::now() { return _now.load(ktl::memory_order::relaxed); }
 time_ns_t kernel::time::ns_since_boot() {

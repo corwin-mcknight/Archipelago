@@ -1,6 +1,5 @@
 #include <kernel/arch.h>
 #include <kernel/boot.h>
-#include <kernel/console.h>
 #include <kernel/platform.h>
 #include <kernel/sched/scheduler.h>
 #include <kernel/sched/task.h>
@@ -18,7 +17,6 @@
 #include "kernel/mm/slab_heap.h"
 #include "kernel/mm/vm_aspace.h"
 #include "kernel/panic.h"
-#include "kernel/symbols.h"
 
 kernel::driver::uart uart;
 
@@ -83,21 +81,6 @@ const boot_module* find_module(const char* role) {
 }
 
 void resolve_hhdm() { kernel::mm::direct_map_initialize(collect().physmap_base); }
-
-void snapshot_symbols() {
-    // Snapshot the kernel ELF's symbol table before PMM reclaims bootloader memory.
-    const boot_info& info = collect();
-    if (info.kernel_elf == nullptr) {
-        g_log.warn("symbols: bootloader did not supply the kernel image");
-        return;
-    }
-    kernel::symbols::init(info.kernel_elf, info.kernel_elf_size);
-    if (kernel::symbols::available()) {
-        g_log.info("symbols: kernel symbol table loaded");
-    } else {
-        g_log.warn("symbols: kernel symbol table unavailable");
-    }
-}
 
 void init_memory() {
     const boot_info& info = collect();
@@ -170,7 +153,6 @@ void init_memory() {
     kernel::mm::vmm_init(usable_ranges, usable_range_count, wired_ranges, wired_range_count);
 
     kernel::mm::heap_activate();
-    g_log.info("Slab heap active; early heap serves boot-lifetime allocations only");
 }
 
 bool continue_boot(sched::ConsoleStreams* console) {
@@ -211,21 +193,12 @@ static void shell_thread_main(void*) { kernel::shell::shell_main(); }
 }
 
 [[noreturn]] void late_boot(uint32_t boot_core_index) {
-    if (const boot_info& info = collect(); info.framebuffer != nullptr) {
-        g_log.info("fb: {0}x{1} bpp={2} pitch={3} at 0x{4:p}", info.fb_width, info.fb_height, info.fb_bpp,
-                   info.fb_pitch, (uintptr_t)info.framebuffer);
-    }
-
     kernel::obj::obj_init();
     g_log.info("Object subsystem initialized");
 
     kernel::platform::timestamp_calibrate();
     kernel::time::use_timestamp_clock();
     kernel::sched::init(boot_core_index);
-
-    // The scheduler is up, so the framebuffer console can spawn its painter thread; from here
-    // the log and the shell appear on the panel as well as the UART.
-    kernel::g_console.init(collect());
 
     kernel::sched::spawn("zeroer", zeroer_thread_main, nullptr).expect("boot: zeroer spawn failed");
 

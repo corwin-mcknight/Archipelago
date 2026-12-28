@@ -2,7 +2,6 @@
 
 #include <stdint.h>
 
-// SBI calls the kernel makes beyond the timer (which keeps its own in riscv64/timer.cpp).
 namespace kernel::riscv::sbi {
 
 struct ret {
@@ -21,6 +20,8 @@ inline ret call(uint64_t ext, uint64_t fid, uint64_t arg0 = 0, uint64_t arg1 = 0
     asm volatile("ecall" : "+r"(a0), "+r"(a1) : "r"(a2), "r"(a3), "r"(a6), "r"(a7) : "memory");
     return {static_cast<int64_t>(a0), static_cast<int64_t>(a1)};
 }
+
+inline ret set_timer(uint64_t deadline) { return call(0x54494D45, 0, deadline); }
 
 // hart_mask bit n names hart (hart_mask_base + n); the kernel always passes base 0.
 inline ret send_ipi(uint64_t hart_mask) { return call(0x735049, 0, hart_mask, 0); }

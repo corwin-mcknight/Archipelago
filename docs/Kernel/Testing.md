@@ -17,13 +17,15 @@ List available tests:
 python3 tools/test-harness.py --list
 ```
 
-Artifacts land in `build/<arch>/test-artifacts/<test-name>/`:
+Artifacts land in `build/<arch>/test-artifacts/<module>/<test-name>/`:
 
 | File           | Contents                                             |
 | -------------- | ---------------------------------------------------- |
 | `console.log`  | Serial console output                                |
 | `events.jsonl` | Structured harness events (one JSON object per line) |
-| `harness.json` | Pass/fail metadata, timing, retries                  |
+| `harness.json` | Outcome and ordered attempt history                  |
+
+Crash reports include raw frame addresses over serial. The host harness uses `llvm-addr2line` or `addr2line` with the matching unstripped `kernel.elf` to add names and source locations to `crash.json` and `crash.txt`. Keep the ELF from the same build when diagnosing hardware crashes offline.
 
 ## Writing Tests
 Tests live in `src/sys/kernel/tests/` (unit tests) or alongside the code they test (integration tests).
@@ -94,6 +96,12 @@ The shell's `test` command discovers them at boot by walking the section between
 
 ### Hosted contract checks
 
+For a `constexpr` contract with fixed inputs, use `static_assert` in a hosted test translation unit.
+For example, `ktl_ranges_test.cpp` uses small `constexpr` functions to check iteration and write-through.
+These checks fail the host build and have no runtime test name. LLVM runtime coverage does not count
+constant evaluation. Keep runtime cases for behavior that depends on allocation, object lifetimes,
+hardware, or sanitizer instrumentation.
+
 `make host-test` runs the KTL runtime tests, including self-move assignment and the refcount overflow crash case.
 Run `tools/dev python3 tools/host-portability-check.py` to verify the exact overflow panic message and check the
 compile-fail fixture under `src/sys/kernel/tests/compile_fail/`. Clang verifies that lvalue bindings compile and
@@ -133,8 +141,8 @@ Both the hosted runner and the kernel shell JSON-escape assertion messages and f
 ### Harness Behavior
 - Boots QEMU with `-serial stdio`, waits for boot output to settle, then sends `harness enable`.
 - Waits for the `ready` event before sending commands.
-- Retries infrastructure failures up to 3 times with a full VM restart.
-- For integration tests, restarts QEMU before and after the test.
+- Boots a fresh VM for each test and retries infrastructure failures or timeouts up to three times by default.
+- Records each attempt’s number, outcome, and reason in `harness.json`. Console, event, and crash files describe the final attempt. The suite’s `summary.json` includes the attempt count and duration of the final test run.
 
 ### Harness Options
 | Flag | Default | Description |
@@ -151,7 +159,7 @@ Both the hosted runner and the kernel shell JSON-escape assertion messages and f
 ## Userspace executable loading
 The host runner also builds `src/lib/elf/tests/elf_loader_test.cpp` against the userspace parser. Its fuzz target lives beside those tests. The host runner and fuzz package track the source root so changes in both the kernel test support and userspace parser invalidate their builds.
 
-The host runner also builds `src/lib/initrd/tests/initrd_test.cpp` under ASan/UBSan. These cases check archive bounds, checksums, octal fields, safe paths, ordering, duplicates, padding, and bootstrap naming. File-service cases exercise nested writable nodes, permission ceilings, exclusive names, and growth of both the node table and node contents. `python3 -m plume.selfcheck` covers deterministic archive writing, package output removal, and the ISO, SD, and netboot packaging paths.
+The host runner also builds `src/lib/initrd/tests/initrd_test.cpp` under ASan/UBSan. These cases check archive bounds, checksums, octal fields, safe paths, ordering, duplicates, padding, and bootstrap naming. File-service cases exercise nested writable nodes, permission ceilings, exclusive names, and growth of both the node table and node contents. `python3 -m plume.selfcheck` covers rebuilds after dependency and compiler flag changes, failed installs, package output removal, and deterministic archive writing.
 
 The QEMU `coordinator_boot` test boots non-ELF init with exactly two modules, checks that only the ELF loader retains construction authority, and exercises workers loading echo and selftest from the initrd. `boot_module_endowment` checks the one read-only archive VMO and its exact size; `coordinator_rejects_corrupt_initrd` checks that malformed boot content starts no services. Native instruction fixtures test kernel lifecycle and faults without putting an executable parser back in the kernel.
 

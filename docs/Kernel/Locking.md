@@ -6,6 +6,8 @@ Lock ownership, preemption control, and interrupt masking are separate operation
 
 `critical_section` prevents context switches while leaving local interrupts enabled. `critical_irq_section` additionally masks local interrupts and restores the exact prior interrupt state. `critical_lock_guard` and `critical_irq_lock_guard` combine those context guards with a generic lock guard; destruction releases the lock before restoring the execution context.
 
+`irq_off` saves and masks local interrupts without changing preemption depth. A blocking path can keep this guard across a context switch. Inner lock guards unwind first, so a rejected wait also restores the caller’s interrupt state only after releasing its locks.
+
 ## Spinlocks
 A spinlock requires preemption to be disabled before acquisition. Thread- and fault-only spinlocks use `critical_lock_guard`. A lock shared with interrupt handlers uses `critical_irq_lock_guard` so the local handler cannot re-enter it. Scheduler, wait-queue, PMM, and VMM internals remain spinlock-based because they may execute where blocking is unsafe.
 
@@ -15,7 +17,7 @@ The kernel mutex is non-recursive, non-fair, and may be used only from preemptib
 Handle tables, tasks, the task registry, and the object type registry use mutexes. Priority inheritance, cancellation, timeouts, and fairness are not provided.
 
 ## Execution Context and Deferred Preemption
-Each CPU records nesting depths for preemption-disabled sections, IRQ-masked sections, interrupts, faults, and syscalls, together with the current thread identity. A timer tick always performs timekeeping, wakeups, slice accounting, and trace updates. If a switch is not currently eligible, it records one pending preemption; leaving the outermost eligible context consumes that request and performs at most one reschedule.
+Each CPU records nesting depths for preemption-disabled sections, IRQ-masked sections, interrupts, faults, and syscalls, together with the current thread identity. Every local timer tick checks whether to preempt. Only the boot CPU advances time and processes shared deadlines. If a switch is not currently eligible, it records one pending preemption; leaving the outermost eligible context consumes that request and performs at most one reschedule with local interrupts still masked.
 
 Yielding, sleeping, blocking, exiting, and direct scheduling require preemption to be enabled and no locks to be held.
 

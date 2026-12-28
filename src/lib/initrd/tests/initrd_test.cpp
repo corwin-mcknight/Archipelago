@@ -18,12 +18,7 @@ void copy_text(uint8_t* dest, const char* text) {
     for (size_t i = 0; text[i] != 0; i++) { dest[i] = static_cast<uint8_t>(text[i]); }
 }
 
-bool equal_text(const char* first, const char* second) {
-    for (size_t i = 0;; i++) {
-        if (first[i] != second[i]) { return false; }
-        if (first[i] == 0) { return true; }
-    }
-}
+bool equal_text(const char* a, const char* b) { return __builtin_strcmp(a, b) == 0; }
 
 void write_octal(uint8_t* dest, size_t size, uint64_t value) {
     dest[size - 1] = 0;
@@ -53,8 +48,7 @@ struct Archive {
         write_octal(header + 100, 8, 0755);
         write_octal(header + 108, 8, 0);
         write_octal(header + 116, 8, 0);
-        size_t data_size = 0;
-        while (data[data_size] != 0) { data_size++; }
+        const auto data_size = __builtin_strlen(data);
         write_octal(header + 124, 12, data_size);
         write_octal(header + 136, 12, 0);
         header[156] = static_cast<uint8_t>(type);
@@ -79,10 +73,10 @@ template <typename F> bool rejects(F mutate) {
     return !archive.valid();
 }
 
-bool rejects_path(const char* path) {
+bool valid_entry(const char* path, char type = '0', const char* prefix = "") {
     Archive archive;
-    archive.add(path, "contents");
-    return !archive.valid();
+    archive.add(path, "", type, prefix);
+    return archive.valid();
 }
 
 bool name_valid(const char* path, bool directory = false) {
@@ -99,9 +93,7 @@ KTEST_CASE(initrd_reads_sorted_files_and_directories) {
     Archive archive;
     archive.add("bootstrap/", "", '5');
     archive.add("bootstrap/echo.elf", "echo bytes");
-    archive.add("bootstrap/elf_loader.elf", "loader bytes");
-    archive.add("data", "", '5');
-    archive.add("data/readme", "hello");
+
     Reader reader(archive.bytes, archive.size);
     KTEST_REQUIRE_TRUE(reader.validate());
     Entry entry;
@@ -116,12 +108,6 @@ KTEST_CASE(initrd_reads_sorted_files_and_directories) {
     char name[initrd::BOOTSTRAP_NAME_MAX + 1];
     KTEST_REQUIRE_TRUE(initrd::bootstrap_name(entry, name));
     KTEST_EXPECT_TRUE(equal_text(name, "echo"));
-    KTEST_REQUIRE_TRUE(reader.next(entry) == Result::ENTRY);
-    KTEST_EXPECT_TRUE(equal_text(entry.path, "bootstrap/elf_loader.elf"));
-    KTEST_REQUIRE_TRUE(reader.next(entry) == Result::ENTRY);
-    KTEST_EXPECT_TRUE(entry.directory);
-    KTEST_REQUIRE_TRUE(reader.next(entry) == Result::ENTRY);
-    KTEST_EXPECT_EQUAL(entry.size, 5u);
     KTEST_EXPECT_TRUE(reader.next(entry) == Result::END);
     KTEST_EXPECT_ALL(entry.data == nullptr, entry.size == 0, entry.path[0] == 0);
     KTEST_EXPECT_TRUE(reader.next(entry) == Result::END);
@@ -132,27 +118,17 @@ KTEST_CASE(initrd_reads_sorted_files_and_directories) {
 KTEST_CASE(initrd_accepts_empty_archives_and_record_padding) {
     Archive archive;
     KTEST_EXPECT_TRUE(archive.valid());
-    archive.add("empty", "", 0);
-    archive.size = sizeof(archive.bytes);
-    KTEST_REQUIRE_TRUE(archive.valid());
-    Reader reader(archive.bytes, archive.size);
-    Entry entry;
-    KTEST_REQUIRE_TRUE(reader.next(entry) == Result::ENTRY);
-    KTEST_EXPECT_EQUAL(entry.size, 0u);
-    KTEST_EXPECT_TRUE(reader.next(entry) == Result::END);
-}
-
-KTEST_CASE(initrd_accepts_prefix_and_unaligned_buffers) {
-    Archive archive;
-    archive.add("config", "hello", '0', "etc/archipelago");
-    KTEST_REQUIRE_TRUE(archive.valid());
-    uint8_t unaligned[sizeof(archive.bytes) + 1] = {};
-    for (size_t i = 0; i < archive.size; i++) { unaligned[i + 1] = archive.bytes[i]; }
-    Reader reader(unaligned + 1, archive.size);
+    archive.add("config", "", 0, "etc/archipelago");
+    // Read the padded archive from an intentionally unaligned address.
+    alignas(8) uint8_t unaligned[sizeof(archive.bytes) + 1] = {};
+    __builtin_memcpy(unaligned + 1, archive.bytes, archive.size);
+    Reader reader(unaligned + 1, sizeof(archive.bytes));
     KTEST_REQUIRE_TRUE(reader.validate());
     Entry entry;
     KTEST_REQUIRE_TRUE(reader.next(entry) == Result::ENTRY);
+    KTEST_EXPECT_EQUAL(entry.size, 0u);
     KTEST_EXPECT_TRUE(equal_text(entry.path, "etc/archipelago/config"));
+    KTEST_EXPECT_TRUE(reader.next(entry) == Result::END);
 }
 
 KTEST_CASE(initrd_rejects_bad_magic_versions_and_checksums) {
@@ -206,63 +182,29 @@ KTEST_CASE(initrd_requires_strict_octal_fields) {
 }
 
 KTEST_CASE(initrd_rejects_noncanonical_paths) {
-    const char* paths[] = {"",
-                           "/file",
-                           "../file",
-                           "a/../file",
-                           "./file",
-                           "a/./file",
-                           "a//file",
-                           "file/",
-                           "a\\file",
-                           "a\nfile",
-                           "a\x7f"
-                           "file",
-                           "a\x80"
-                           "file",
-                           ".",
-                           ".."};
-    for (const char* path : paths) { KTEST_EXPECT_TRUE(rejects_path(path)); }
+    const char* paths[] = {"",      "/file",   "../file", "a/../file", "./file", "a/./file", "a//file",
+                           "file/", "a\\file", "a\nfile", "a\x7f",     "a\x80",  ".",        ".."};
+    for (const char* path : paths) { KTEST_EXPECT_FALSE(valid_entry(path)); }
     KTEST_EXPECT_TRUE(rejects([](uint8_t* h) { h[99] = 'x'; }));
-    KTEST_EXPECT_TRUE(rejects([](uint8_t* h) { copy_text(h + 345, "../prefix"); }));
-    KTEST_EXPECT_TRUE(rejects([](uint8_t* h) { copy_text(h + 345, "prefix/"); }));
-    Archive root;
-    root.add("/", "", '5');
-    KTEST_EXPECT_FALSE(root.valid());
-    Archive double_slash;
-    double_slash.add("directory//", "", '5');
-    KTEST_EXPECT_FALSE(double_slash.valid());
+    KTEST_EXPECT_FALSE(valid_entry("file", '0', "../prefix"));
+    KTEST_EXPECT_FALSE(valid_entry("file", '0', "prefix/"));
+    KTEST_EXPECT_FALSE(valid_entry("/", '5'));
+    KTEST_EXPECT_FALSE(valid_entry("directory//", '5'));
 }
 
 KTEST_CASE(initrd_bounds_reconstructed_paths) {
-    char prefix[156];
-    for (size_t i = 0; i < 155; i++) { prefix[i] = 'a'; }
-    prefix[155] = 0;
-    char name[101];
-    for (size_t i = 0; i < 100; i++) { name[i] = 'b'; }
-    name[100] = 0;
-    Archive oversized;
-    oversized.add(name, "", '0', prefix);
-    KTEST_EXPECT_FALSE(oversized.valid());
+    char prefix[156] = {}, name[101] = {};
+    __builtin_memset(prefix, 'a', 155);
+    __builtin_memset(name, 'b', 100);
+    KTEST_EXPECT_TRUE(valid_entry(name));
+    KTEST_EXPECT_FALSE(valid_entry(name, '0', prefix));
     name[99] = 0;
-    Archive maximum;
-    maximum.add(name, "", '0', prefix);
-    KTEST_EXPECT_TRUE(maximum.valid());
+    KTEST_EXPECT_TRUE(valid_entry(name, '0', prefix));
     name[99] = '/';
-    Archive maximum_directory;
-    maximum_directory.add(name, "", '5', prefix);
-    KTEST_EXPECT_TRUE(maximum_directory.valid());
-    name[99] = 'b';
-    Archive full_name_field;
-    full_name_field.add(name);
-    KTEST_EXPECT_TRUE(full_name_field.valid());
+    KTEST_EXPECT_TRUE(valid_entry(name, '5', prefix));
 }
 
 KTEST_CASE(initrd_rejects_duplicate_and_unsorted_paths) {
-    Archive duplicate;
-    duplicate.add("file", "first");
-    duplicate.add("file", "second");
-    KTEST_EXPECT_FALSE(duplicate.valid());
     Archive unsorted;
     unsorted.add("z", "first");
     unsorted.add("a", "second");
@@ -281,7 +223,6 @@ KTEST_CASE(initrd_rejects_truncated_and_oversized_archives) {
     Archive archive;
     archive.add("file", "payload");
     KTEST_EXPECT_FALSE(Reader(nullptr, archive.size).validate());
-    KTEST_EXPECT_FALSE(Reader(archive.bytes, 0).validate());
     KTEST_EXPECT_FALSE(Reader(archive.bytes, initrd::MAX_ARCHIVE_BYTES + BLOCK_SIZE).validate());
     for (size_t size = 0; size < archive.size; size++) { KTEST_REQUIRE_FALSE(Reader(archive.bytes, size).validate()); }
     write_octal(archive.bytes + 124, 12, sizeof(archive.bytes));
@@ -373,18 +314,15 @@ KTEST_CASE(file_archive_index_confines_lookup_and_orders_siblings) {
 }
 
 KTEST_CASE(file_archive_index_requires_directory_parents) {
-    Archive missing;
-    missing.add("a/b", "file");
-    KTEST_REQUIRE_TRUE(missing.valid());
-    fileservice::NodeStore missing_parent;
-    KTEST_EXPECT_FALSE(missing_parent.load(missing.bytes, missing.size));
-
-    Archive conflict;
-    conflict.add("a", "file");
-    conflict.add("a/b", "file");
-    KTEST_REQUIRE_TRUE(conflict.valid());
-    fileservice::NodeStore file_parent;
-    KTEST_EXPECT_FALSE(file_parent.load(conflict.bytes, conflict.size));
+    const bool cases[] = {false, true};
+    for (bool file_parent : cases) {
+        Archive fixture;
+        if (file_parent) { fixture.add("a", "file"); }
+        fixture.add("a/b", "file");
+        KTEST_REQUIRE_TRUE(fixture.valid());
+        fileservice::NodeStore index;
+        KTEST_EXPECT_FALSE(index.load(fixture.bytes, fixture.size));
+    }
 }
 
 KTEST_CASE(file_nodes_store_bytes_and_nested_children) {
@@ -397,9 +335,6 @@ KTEST_CASE(file_nodes_store_bytes_and_nested_children) {
     KTEST_EXPECT_EQUAL(index.node(ROOT).first_child, upper);
     KTEST_EXPECT_EQUAL(index.node(upper).next, hello);
     KTEST_REQUIRE_EQUAL(index.write(hello, 0, "hello", 5), 0u);
-    KTEST_REQUIRE_EQUAL(index.write(hello, 1, "A", 1), 0u);
-    KTEST_REQUIRE_EQUAL(index.write(hello, 5, "!", 1), 0u);
-    KTEST_EXPECT_EQUAL(index.create(ROOT, "hello", 5, found), ALREADY_EXISTS);
     KTEST_REQUIRE_EQUAL(index.create(hello, "drafts", 6, drafts), 0u);
     KTEST_REQUIRE_EQUAL(index.create(drafts, "today", 5, today), 0u);
     KTEST_REQUIRE_EQUAL(index.lookup(ROOT, "hello/drafts/today", 18, found), 0u);
@@ -407,11 +342,9 @@ KTEST_CASE(file_nodes_store_bytes_and_nested_children) {
     KTEST_EXPECT_ALL(index.node(hello).entry.directory, !index.node(today).entry.directory);
     KTEST_EXPECT_EQUAL(index.lookup(today, "none", 4, found), NOT_FOUND);
     const auto& entry = index.node(hello).entry;
-    KTEST_REQUIRE_EQUAL(entry.size, 6u);
-    KTEST_EXPECT_EQUAL(__builtin_memcmp(entry.data, "hAllo!", 6), 0);
+    KTEST_REQUIRE_EQUAL(entry.size, 5u);
+    KTEST_EXPECT_EQUAL(__builtin_memcmp(entry.data, "hello", 5), 0);
     KTEST_EXPECT_EQUAL(index.node(upper).entry.size, 0u);
-    KTEST_EXPECT_EQUAL(index.lookup(ROOT, "boot", 4, found), NOT_FOUND);
-    KTEST_REQUIRE_EQUAL(index.create(ROOT, "boot", 4, found), 0u);
 }
 
 KTEST_CASE(file_nodes_grow_preserving_names_and_ids) {

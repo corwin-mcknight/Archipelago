@@ -1,47 +1,23 @@
 #pragma once
 
-#include <stdint.h>
-
-#include "kernel/config.h"
-
 typedef struct register_frame register_frame_t;
 
 #define IM_MAX_HANDLERS 256
 
-namespace kernel {
-namespace hal {
-
-class IInterruptHandler {
-   public:
-    virtual bool handle_interrupt(register_frame_t* regs) = 0;
-    virtual ~IInterruptHandler()                          = default;
-};
-
-struct InterruptHandlerEntry {
-    union Handler {
-        bool (*function)(register_frame_t*);
-        IInterruptHandler* object;
-        constexpr Handler() : function(nullptr) {}
-    } handler;
-
-    constexpr static uint64_t ENABLED_MASK        = 0b01;
-    constexpr static uint64_t OBJECT_HANDLER_MASK = 0b10;
-    uint64_t flags                                = 0;
-};
+namespace kernel::hal {
 
 class interrupt_manager {
    public:
-    void initialize();
+    using Handler = bool (*)(register_frame_t*);
 
-    void register_interrupt(unsigned int id, IInterruptHandler* handler, uint64_t flags);
-    void register_interrupt(unsigned int id, bool (*handler)(register_frame_t*), uint64_t flags);
+    void register_interrupt(unsigned int id, Handler handler);
     void clear_handler(unsigned int id);
     void dispatch_interrupt(unsigned int id, register_frame_t* registers);
 
    private:
-    InterruptHandlerEntry handlers[IM_MAX_HANDLERS];
+    Handler handlers[IM_MAX_HANDLERS]{};
 };
-}  // namespace hal
-}  // namespace kernel
+
+}  // namespace kernel::hal
 
 extern kernel::hal::interrupt_manager g_interrupt_manager;

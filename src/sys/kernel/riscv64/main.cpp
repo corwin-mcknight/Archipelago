@@ -3,7 +3,6 @@
 #include "kernel/arch.h"
 #include "kernel/config.h"
 #include "kernel/cpu.h"
-#include "kernel/interrupt.h"
 #include "kernel/log.h"
 #include "kernel/mm/early_heap.h"
 #include "kernel/panic.h"
@@ -52,7 +51,6 @@ extern "C" [[noreturn]] void _start(void) {
 
     g_log.info("Starting Archipelago ver. {0} (riscv64)", CONFIG_KERNEL_VERSION);
 
-    kernel::boot::snapshot_symbols();
     kernel::boot::init_memory();
 
     const auto& boot_info = kernel::boot::collect();
@@ -71,11 +69,9 @@ extern "C" [[noreturn]] void _start(void) {
     // hook quiesces and configures its external-interrupt controller.
     kernel::riscv::trap_init();
     arm_boot_stack_tripwire();
-    g_interrupt_manager.initialize();
     kernel::riscv::ipi_init();
     kernel::platform::interrupt_init();
     kernel::arch::enable_interrupts();
-    g_log.debug("cpu{0}: Interrupts Enabled", bsp_index);
 
     kernel::platform::timer_init();
 

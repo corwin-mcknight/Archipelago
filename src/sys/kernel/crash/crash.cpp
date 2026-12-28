@@ -13,7 +13,6 @@
 #include "kernel/log.h"
 #include "kernel/panic.h"
 #include "kernel/platform.h"
-#include "kernel/symbols.h"
 
 extern kernel::driver::uart uart;
 
@@ -126,38 +125,13 @@ void emit_header_prose(trigger_kind kind, register_frame_t* regs, const char* me
     }
 }
 
-const char* display_name(const char* mangled, char* scratch, size_t scratch_size) {
-    if (mangled == nullptr) { return nullptr; }
-    if (kernel::symbols::demangle(mangled, ktl::span(scratch, scratch_size))) { return scratch; }
-    return mangled;
-}
-
 void emit_backtrace(const fp_walk_result& bt, bool harness) {
-    char name_buf[256];
-    if (harness) {
-        for (auto [i, frame] : ktl::views::enumerate(ktl::span(bt.frames, bt.depth))) {
-            auto sym = kernel::symbols::lookup(frame);
-            if (sym) {
-                const char* pretty = display_name(sym->name, name_buf, sizeof(name_buf));
-                crash_emit("@@CRASH_FRAME {{\"i\":{0},\"addr\":\"0x{1:016p}\",\"sym\":\"{2}\",\"off\":{3}}}\n", i,
-                           frame, pretty, sym->offset);
-            } else {
-                crash_emit("@@CRASH_FRAME {{\"i\":{0},\"addr\":\"0x{1:016p}\"}}\n", i, frame);
-            }
-        }
-    } else {
+    if (!harness) {
         crash_emit("Backtrace ({0} frames, frame-pointer walk):\n", bt.depth);
-        for (auto [i, frame] : ktl::views::enumerate(ktl::span(bt.frames, bt.depth))) {
-            auto sym = kernel::symbols::lookup(frame);
-            if (sym) {
-                const char* pretty = display_name(sym->name, name_buf, sizeof(name_buf));
-                crash_emit("  [{0}] 0x{1:016p}  {2} +0x{3:x}\n", i, frame, pretty, sym->offset);
-            } else {
-                crash_emit("  [{0}] 0x{1:016p}\n", i, frame);
-            }
-        }
-        if (bt.depth == 0) { crash_write("  (no frames -- rbp invalid or no frame pointer chain)\n"); }
+        if (bt.depth == 0) { crash_write("  (no frames -- invalid or missing frame pointer chain)\n"); }
     }
+    const char* fmt = harness ? "@@CRASH_FRAME {{\"i\":{0},\"addr\":\"0x{1:016p}\"}}\n" : "  [{0}] 0x{1:016p}\n";
+    for (auto [i, frame] : ktl::views::enumerate(ktl::span(bt.frames, bt.depth))) { crash_emit(fmt, i, frame); }
 }
 
 void emit_stack(register_frame_t* regs, bool harness) {

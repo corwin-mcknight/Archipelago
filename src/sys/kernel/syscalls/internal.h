@@ -10,6 +10,16 @@ inline uint64_t errc_of(ktl::errc error) { return static_cast<uint64_t>(error); 
 uint64_t install_pair(obj::HandleTable& table, ktl::ref<obj::Object> first, ktl::ref<obj::Object> second,
                       obj::Rights rights, const sched::IpcRange& output);
 
+template <typename Endpoint> uint64_t create_pair(sched::Thread& self, uint64_t offset) {
+    auto output = self.ipc().range(offset, 2 * sizeof(uint64_t));
+    if (output.is_err()) { return errc_of(output.unwrap_err()); }
+    auto created = Endpoint::create();
+    if (created.is_err()) { return errc_of(created.unwrap_err()); }
+    auto pair = created.unwrap();
+    return install_pair(self.owner()->handles(), ktl::move(pair.first), ktl::move(pair.second),
+                        Endpoint::DEFAULT_RIGHTS, output.unwrap());
+}
+
 uint64_t sys_handle_close(obj::HandleTable& table, uint64_t handle);
 uint64_t sys_handle_duplicate(obj::HandleTable& table, uint64_t handle, uint64_t rights);
 uint64_t sys_handle_restrict(obj::HandleTable& table, uint64_t handle, uint64_t rights, uint64_t mode);

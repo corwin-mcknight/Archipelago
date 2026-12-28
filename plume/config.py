@@ -48,12 +48,10 @@ class Config:
         self.config_path = real_path
         self.project_root = os.path.abspath(os.path.join(os.path.dirname(real_path), "..", ".."))
 
-        self.config = _load_merged(real_path)
-        # Resolved values of whatever this config inherits, so validation can
-        # tell an overridden path from one silently shared with the base.
-        self.base_values = _resolve_paths(_base_config(real_path), self.project_root)
-
-        _resolve_paths(self.config, self.project_root)
+        # Keep inherited paths separately so validation can detect shared board outputs.
+        base, merged = _load_merged(real_path)
+        self.base_values = _resolve_paths(base, self.project_root)
+        self.config = _resolve_paths(merged, self.project_root)
 
         # Hash the build-affecting settings so stamps can detect config changes.
         hashed = {
@@ -88,15 +86,6 @@ def _resolve_paths(cfg, project_root):
     return cfg
 
 
-def _base_config(real_path):
-    """Resolved config this one inherits, or {} if it declares no base."""
-    base_name = _read_config_block(real_path).get("base")
-    if not base_name:
-        return {}
-    base_path = os.path.join(os.path.dirname(real_path), f"{base_name}.yaml")
-    return _load_merged(os.path.realpath(base_path)) if os.path.isfile(base_path) else {}
-
-
 def _read_config_block(path):
     with open(path, "r", encoding="utf-8") as f:
         data = yaml.safe_load(f)
@@ -105,21 +94,20 @@ def _read_config_block(path):
     return dict(data["config"])
 
 
-def _load_merged(real_path, _seen=None):
-    """Read a config, recursively merging any `base:` config underneath it.
+def _load_merged(real_path, _seen=()):
+    """Return both the inherited and merged config in one traversal.
 
     Overlay keys win over base keys. `base:` itself is consumed by the merge
     and never reaches the resolved config, so it cannot affect the build hash.
     """
-    _seen = _seen or []
     if real_path in _seen:
-        chain = " -> ".join(os.path.basename(p) for p in _seen + [real_path])
+        chain = " -> ".join(os.path.basename(p) for p in _seen + (real_path,))
         raise ValueError(f"circular config base chain: {chain}")
 
     cfg = _read_config_block(real_path)
     base_name = cfg.pop("base", None)
     if not base_name:
-        return cfg
+        return {}, cfg
 
     # A base names a sibling config, never a path: without this the value flows
     # straight into os.path.join, where '../..' escapes the config directory and
@@ -131,6 +119,5 @@ def _load_merged(real_path, _seen=None):
     if not os.path.isfile(base_path):
         raise ValueError(f"{os.path.basename(real_path)}: base config '{base_name}' not found at {base_path}")
 
-    base_cfg = _load_merged(os.path.realpath(base_path), _seen + [real_path])
-    base_cfg.update(cfg)
-    return base_cfg
+    _, base_cfg = _load_merged(os.path.realpath(base_path), _seen + (real_path,))
+    return base_cfg, base_cfg | cfg

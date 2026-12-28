@@ -6,7 +6,6 @@
 #include "kernel/assert.h"
 #include "kernel/config.h"
 #include "kernel/cpu.h"
-#include "kernel/interrupt.h"
 #include "kernel/log.h"
 #include "kernel/mm/early_heap.h"
 #include "kernel/panic.h"
@@ -69,8 +68,6 @@ void core_init(uint32_t core_index, uint32_t lapic_id, bool is_boot_processor) {
     enable_nxe();
     enable_sse();
 
-    // Start basic hardware initialisation
-    g_log.debug("cpu{0} (lapic {1}): Initializing", core_index, lapic_id);
     kernel::x86::init_gdt((int)core_index);
     kernel::x86::install_local(core_index);
     kernel::x86::init_idt();
@@ -84,24 +81,20 @@ void core_init(uint32_t core_index, uint32_t lapic_id, bool is_boot_processor) {
 
     if (is_boot_processor) {
         arm_boot_stack_tripwire();
-        g_interrupt_manager.initialize();
         kernel::platform::interrupt_init();
     }
 
     kernel::arch::enable_interrupts();
-    g_log.debug("cpu{0}: Interrupts Enabled", core_index);
 
     // Boot Processor is responsible for initializing the time
     if (is_boot_processor) { kernel::platform::timer_init(); }
 
-    g_log.debug("cpu{0}: Now running", core_index);
     g_cpu_cores[core_index].initialized.store(true, ktl::memory_order::release);
 }
 
 // Secondary-CPU entry, released by cpu_start_cores() via kernel::boot::start_cpu(). core_index is
 // the dense CPU-list index; the hardware LAPIC id is stored as data, never used as a subscript.
 [[noreturn]] void ap_entry(size_t core_index, uint64_t hw_id) {
-    g_log.info("cpu{0}: Starting (lapic {1})", core_index, hw_id);
     core_init((uint32_t)core_index, (uint32_t)hw_id, /*is_boot_processor=*/false);
     while (!kernel::sched::started()) { asm volatile("" ::: "memory"); }
     kernel::sched::join_secondary((uint32_t)core_index);
@@ -123,7 +116,6 @@ extern "C" [[noreturn]] void _start(void) {
 
     g_log.info("Starting Archipelago ver. {0}", CONFIG_KERNEL_VERSION);
 
-    kernel::boot::snapshot_symbols();
     kernel::boot::resolve_hhdm();
     kernel::platform::watchdog_arm();
     kernel::boot::init_memory();

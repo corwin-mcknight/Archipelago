@@ -29,7 +29,7 @@ KTEST_CASE(jh7110_uart_thre_routes_through_plic) {
     uint8_t saved_ier = kernel::driver::uart_reg_read(1);
     kernel::driver::uart_reg_write(1, 0);
     g_uart_interrupts = 0;
-    g_interrupt_manager.register_interrupt(interrupt_id, uart_thre_handler, 0);
+    g_interrupt_manager.register_interrupt(interrupt_id, uart_thre_handler);
 
     // Wait until both THR and the shift register are empty, then enable only
     // THRE. This creates one interrupt without consuming serial RX traffic.

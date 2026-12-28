@@ -2,7 +2,7 @@
 
 #if CONFIG_KERNEL_SHELL
 
-#include <kernel/input.h>
+#include <kernel/console.h>
 #include <kernel/sched/scheduler.h>
 
 #include <ktl/algorithm>
@@ -27,9 +27,9 @@ size_t g_history_count = 0;
 
 char read_char() {
     // Sleep-poll instead of busy-waiting so idle absorbs the wait between
-    // keystrokes. Buffered serial or keyboard bytes drain back-to-back.
+    // keystrokes. Buffered serial bytes drain back-to-back.
     int c;
-    while ((c = kernel::input::try_read_char()) < 0) { kernel::sched::sleep_ticks(1); }
+    while ((c = kernel::g_console.try_read_char()) < 0) { kernel::sched::sleep_ticks(1); }
     return static_cast<char>(c);
 }
 

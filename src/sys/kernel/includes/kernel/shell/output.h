@@ -6,13 +6,10 @@
 
 #include <kernel/arch.h>
 #include <kernel/console.h>
-#include <kernel/drivers/uart.h>
 #include <kernel/json_escape.h>
 
 #include <ktl/fixed_string>
 #include <ktl/fmt>
-
-extern kernel::driver::uart uart;
 
 namespace kernel::shell {
 
@@ -56,17 +53,6 @@ class ShellOutput {
         sink_     = fn;
         sink_ctx_ = ctx;
     }
-
-    // Emits an SGR escape (color/style). Suppressed in protocol mode so
-    // harness JSON stays byte-clean.
-    void sgr(const char* code) {
-        if (protocol_mode_) { return; }
-        write_char('\x1b');
-        write_char('[');
-        write(code);
-        write_char('m');
-    }
-    void reset_style() { sgr("0"); }
 
    private:
     template <typename... Args> void emit_event(const char* text, const char* fmt, const Args&... args) {

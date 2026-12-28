@@ -24,54 +24,12 @@ struct item_less {
 
 using tree = ktl::rb_tree<item, &item::hook, item_less>;
 
-// Fixed pool of nodes -- the tree never allocates, membership just references these.
-template <size_t N> struct pool {
-    item items[N];
-    item& operator[](size_t i) { return items[i]; }
-    void set_keys_identity() {
-        for (size_t i = 0; i < N; ++i) { items[i].key = static_cast<int>(i); }
-    }
-};
-
 }  // namespace
 
-KTEST_CASE(ktl_rb_tree_ordered_iteration) {
-    pool<16> nodes;
-    tree t;
-
-    // Freshly constructed tree is empty, valid, and finds nothing.
-    KTEST_EXPECT_ALL(t.empty(), t.begin() == t.end(), t.validate(), t.find(42) == t.end());
-    KTEST_EXPECT_EQUAL(t.size(), 0u);
-
-    // Insert in a scrambled order; iteration must come out sorted.
-    const int order[16] = {8, 3, 12, 1, 15, 7, 4, 0, 11, 9, 2, 14, 6, 5, 13, 10};
-    for (int i : order) {
-        nodes[static_cast<size_t>(i)].key = i;
-        KTEST_REQUIRE_TRUE(t.insert(nodes[static_cast<size_t>(i)]));
-        KTEST_REQUIRE_TRUE(t.validate());
-    }
-    KTEST_EXPECT_EQUAL(t.size(), 16u);
-
-    int expected = 0;
-    for (auto it = t.begin(); it != t.end(); ++it) {
-        KTEST_EXPECT_EQUAL(it->key, expected);
-        ++expected;
-    }
-    KTEST_EXPECT_EQUAL(expected, 16);
-}
-
-KTEST_CASE(ktl_rb_tree_duplicate_rejected) {
-    pool<2> nodes;
-    nodes[0].key = 5;
-    nodes[1].key = 5;
-    tree t;
-    KTEST_REQUIRE_TRUE(t.insert(nodes[0]));
-    KTEST_EXPECT_ALL(!t.insert(nodes[1]), t.size() == 1u, t.validate());  // equal key rejected
-}
-
 KTEST_CASE(ktl_rb_tree_find_and_bounds) {
-    pool<10> nodes;
+    item nodes[10];
     tree t;
+    KTEST_EXPECT_ALL(t.empty(), t.begin() == t.end(), t.validate(), t.find(42) == t.end());
     // Keys 0,10,20,...,90.
     for (size_t i = 0; i < 10; ++i) {
         nodes[i].key = static_cast<int>(i) * 10;
@@ -87,61 +45,25 @@ KTEST_CASE(ktl_rb_tree_find_and_bounds) {
     // find_le: last key <= probe.
     KTEST_EXPECT_ALL(t.find_le(30)->key == 30, t.find_le(35)->key == 30, t.find_le(95)->key == 90,
                      t.find_le(-1) == t.end());
-}
 
-KTEST_CASE(ktl_rb_tree_erase_and_reinsert) {
-    pool<32> nodes;
-    nodes.set_keys_identity();
-    tree t;
-    for (size_t i = 0; i < 32; ++i) { KTEST_REQUIRE_TRUE(t.insert(nodes[i])); }
-    KTEST_REQUIRE_TRUE(t.validate());
+    item duplicate;
+    duplicate.key = 30;
+    KTEST_EXPECT_ALL(!t.insert(duplicate), t.size() == 10u, t.validate());
 
-    // Erase every third node.
-    for (size_t i = 0; i < 32; i += 3) {
-        t.erase(nodes[i]);
-        KTEST_REQUIRE_TRUE(t.validate());
-    }
-    for (size_t i = 0; i < 32; ++i) {
-        bool should_be_present = (i % 3) != 0;
-        KTEST_EXPECT_EQUAL(t.find(static_cast<int>(i)) != t.end(), should_be_present);
-    }
-
-    // Reinsert them; the tree returns to full and stays valid.
-    for (size_t i = 0; i < 32; i += 3) {
-        KTEST_REQUIRE_TRUE(t.insert(nodes[i]));
-        KTEST_REQUIRE_TRUE(t.validate());
-    }
-    KTEST_EXPECT_EQUAL(t.size(), 32u);
-
-    int expected = 0;
-    for (auto& e : t) {
-        KTEST_EXPECT_EQUAL(e.key, expected);
-        ++expected;
-    }
-    KTEST_EXPECT_EQUAL(expected, 32);
-}
-
-KTEST_CASE(ktl_rb_tree_erase_root_and_all) {
-    pool<7> nodes;
-    nodes.set_keys_identity();
-    tree t;
-    for (size_t i = 0; i < 7; ++i) { KTEST_REQUIRE_TRUE(t.insert(nodes[i])); }
-
-    // Repeatedly erase the smallest remaining element until empty.
-    for (int expected = 0; expected < 7; ++expected) {
+    for (int key = 0; key < 100; key += 10) {
         KTEST_REQUIRE_TRUE(t.begin() != t.end());
-        KTEST_EXPECT_EQUAL(t.begin()->key, expected);
+        KTEST_EXPECT_EQUAL(t.begin()->key, key);
         t.erase(*t.begin());
         KTEST_REQUIRE_TRUE(t.validate());
     }
-    KTEST_EXPECT_ALL(t.empty(), t.begin() == t.end());
+    KTEST_EXPECT_TRUE(t.empty());
 }
 
 KTEST_CASE(ktl_rb_tree_mixed_workload) {
     // Deterministic pseudo-random churn validated after every mutation, mirroring the fuzz oracle at a
     // fixed seed so the host tier alone exercises the balance paths.
     constexpr size_t kMax = 128;
-    pool<kMax> nodes;
+    item nodes[kMax];
     for (size_t i = 0; i < kMax; ++i) { nodes[i].key = static_cast<int>(i); }
 
     bool present[kMax] = {};
