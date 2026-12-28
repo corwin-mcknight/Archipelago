@@ -87,13 +87,11 @@ void kernel::cpu_start_cores() {
 
     for (size_t i = 0; i < core_count; i++) {
         if (i == boot_info.boot_cpu_index) { continue; }
-        g_log.info("Starting cpu{0} (lapic {1})", i, kernel::boot::cpu_hw_id(i));
         kernel::boot::start_cpu(i, ap_entry);
     }
 }
 
 void kernel::cpu_gate_wait_for_cores_started() {
-    g_log.debug("Initializing other cores...");
     // Match the clamp in cpu_start_cores(): only cores we actually started can become initialized, and
     // g_cpu_cores has only CONFIG_MAX_CORES slots.
     size_t core_count = kernel::boot::collect().cpu_count;

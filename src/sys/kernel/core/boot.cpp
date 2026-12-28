@@ -153,7 +153,6 @@ void init_memory() {
     kernel::mm::vmm_init(usable_ranges, usable_range_count, wired_ranges, wired_range_count);
 
     kernel::mm::heap_activate();
-    g_log.info("Slab heap active; early heap serves boot-lifetime allocations only");
 }
 
 bool continue_boot(sched::ConsoleStreams* console) {

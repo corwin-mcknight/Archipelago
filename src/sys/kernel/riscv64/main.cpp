@@ -72,7 +72,6 @@ extern "C" [[noreturn]] void _start(void) {
     kernel::riscv::ipi_init();
     kernel::platform::interrupt_init();
     kernel::arch::enable_interrupts();
-    g_log.debug("cpu{0}: Interrupts Enabled", bsp_index);
 
     kernel::platform::timer_init();
 
