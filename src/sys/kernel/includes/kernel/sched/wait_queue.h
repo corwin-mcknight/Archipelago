@@ -2,7 +2,9 @@
 
 #include <kernel/panic.h>
 #include <kernel/synchronization/spinlock.h>
+#include <kernel/time.h>
 
+#include <ktl/maybe>
 #include <ktl/ref>
 
 namespace kernel::sched {
@@ -44,18 +46,12 @@ class wait_queue {
 
     // Park the current thread. should_block is evaluated under the queue lock, closing the
     // check-then-block race against wakers that publish state before waking: pass nullptr to
-    // block unconditionally. Callers must enter with interrupts enabled -- the entry/woke
-    // lifecycle log lines assume it.
-    void block_if(uint32_t mask, bool (*should_block)(void*), void* ctx);
+    // block unconditionally. Returns false if the predicate, kill, or deadline prevented parking.
+    bool block_if(uint32_t mask, bool (*should_block)(void*), void* ctx, ktl::maybe<ktime_t> deadline = {});
     void block(uint32_t mask = 0) { block_if(mask, nullptr, nullptr); }
 
-    // Same, but parking on a node the caller owns, so a second waker -- the timed-wait scan --
-    // can find this exact waiter by pointer. The node must outlive the call.
-    void block_if(wait_node& node, uint32_t mask, bool (*should_block)(void*), void* ctx);
-
-    // Timed-wait side of a race with the ordinary wakers: unlink `node` and hand back its thread,
-    // or an empty ref if a signal waker (or nobody) parked there first. The node pointer must be
-    // one whose frame is known live -- the timed-wait registry guarantees that window.
+    // Expiry and kill compete with ordinary wakers. Call with the scheduler lock held to keep
+    // the node's stack frame live until claim returns. An empty ref means another waker won.
     ktl::ref<Thread> claim(wait_node* node);
 
     void wake_one();

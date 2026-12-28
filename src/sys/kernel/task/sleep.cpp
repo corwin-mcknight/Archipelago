@@ -1,5 +1,4 @@
 // src/sys/kernel/task/sleep.cpp
-#include <kernel/arch.h>
 #include <kernel/assert.h>
 #include <kernel/log.h>
 #include <kernel/sched/internal.h>
@@ -23,9 +22,8 @@ struct sleeper {
 // Waiters parked on some object's wait queue with a deadline. Unlike sleepers, an entry does not
 // own the thread -- the wait node on the waiter's stack does. The entry only records where to look:
 // on expiry the scan asks the queue to claim() the node, which resolves the race against signal
-// wakers under that queue's own lock. Entries leave the list on successful claim or when the
-// waiter unregisters after waking; an entry whose claim fails stays until the waiter removes it,
-// so the node pointer is valid for exactly as long as the entry exists.
+// wakers under that queue's own lock. Expiry or the resuming waiter removes the entry before
+// the waiter's stack frame unwinds.
 struct timed_wait {
     ktime_t wake_at   = 0;
     wait_queue* queue = nullptr;
@@ -43,7 +41,7 @@ void sleep_ticks(uint64_t ticks) {
         return;
     }
     if (lifecycle_log_verbose_enabled()) { g_log.debug("sched: sleep id={0} ticks={1}", current()->id(), ticks); }
-    uint64_t flags = kernel::arch::save_and_disable_interrupts();
+    kernel::synchronization::irq_off off;
     {
         sched_guard guard(g_sched_lock);
         auto& c = cur_cpu();
@@ -61,12 +59,11 @@ void sleep_ticks(uint64_t ticks) {
         ensure(ok, "sleep_ticks: sleeper push failed despite reservation");
     }
     schedule_out(switch_reason::SLEEP);
-    kernel::arch::restore_interrupts(flags);
 }
 
-void wake_due_sleepers() {
+void wake_due_sleepers(ktime_t now) {
     for (size_t i = 0; i < g_sleepers.size();) {
-        if (g_sleepers[i].wake_at <= kernel::time::now()) {
+        if (g_sleepers[i].wake_at <= now) {
             ktl::ref<Thread> t = ktl::move(g_sleepers[i].thread);
             g_sleepers.swap_remove(i);
             make_ready_locked(ktl::move(t));
@@ -93,8 +90,7 @@ bool sleepers_reserve(size_t capacity) {
     return grow_under_sched_lock(g_sleepers, capacity) && grow_under_sched_lock(g_timed_waits, capacity);
 }
 
-void timed_wait_register(wait_queue* queue, wait_node* node, ktime_t wake_at) {
-    sched_guard guard(g_sched_lock);
+void timed_wait_register_locked(wait_queue* queue, wait_node* node, ktime_t wake_at) {
     bool ok = g_timed_waits.push_back(timed_wait{wake_at, queue, node});
     ensure(ok, "timed_wait_register: push failed despite reservation");
 }
@@ -107,25 +103,20 @@ void timed_wait_unregister(wait_node* node) {
             break;
         }
     }
-    // Absent is normal: the expiry scan already removed the entry when it claimed the thread.
+    // Absent is normal: the expiry scan already removed the entry.
 }
 
-void wake_due_timed_waits() {
+void wake_due_timed_waits(ktime_t now) {
     for (size_t i = 0; i < g_timed_waits.size();) {
-        if (g_timed_waits[i].wake_at > kernel::time::now()) {
+        if (g_timed_waits[i].wake_at > now) {
             ++i;
             continue;
         }
-        // claim() resolves the race against signal wakers under the queue's lock. A failed claim
-        // means the waiter is not parked (not yet, or already woken); leave the entry -- the
-        // waiter's unregister removes it, and its deadline predicate keeps it from re-parking.
+        // Registration and parking are atomic under g_sched_lock. A failed claim therefore
+        // means a signal or kill already won, and the deadline is finished either way.
         ktl::ref<Thread> woken = g_timed_waits[i].queue->claim(g_timed_waits[i].node);
-        if (!woken) {
-            ++i;
-            continue;
-        }
         g_timed_waits.swap_remove(i);
-        make_ready_locked(ktl::move(woken));
+        if (woken) { make_ready_locked(ktl::move(woken)); }
     }
 }
 

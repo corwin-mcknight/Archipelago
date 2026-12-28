@@ -12,9 +12,14 @@ KTEST_CASE(deque_cycle_through_block_rotation) {
     ktl::deque<uint64_t> queue;
     KTEST_REQUIRE_TRUE(queue.reserve(12));
 
+    // The scheduler skips growth if capacity already covers the next population. The
+    // partially consumed front block must not count towards that guarantee.
+    if (queue.capacity() < 28) { KTEST_REQUIRE_TRUE(queue.reserve(28)); }
+    const auto capacity = queue.capacity();
+    KTEST_REQUIRE_TRUE(capacity >= 28);
     uint64_t next_in  = 0;
     uint64_t next_out = 0;
-    for (size_t i = 0; i < 8; ++i) { KTEST_REQUIRE_TRUE(queue.push_back(next_in++)); }
+    for (size_t i = 0; i < 20; ++i) { KTEST_REQUIRE_TRUE(queue.push_back(next_in++)); }
 
     // FIFO invariant across 10k cycles: values come out exactly in the order they went in.
     for (size_t cycle = 0; cycle < 10000; ++cycle) {
@@ -22,9 +27,10 @@ KTEST_CASE(deque_cycle_through_block_rotation) {
         KTEST_REQUIRE_EQUAL(out, next_out);
         next_out++;
         KTEST_REQUIRE_TRUE(queue.push_back(next_in++));
-        KTEST_REQUIRE_EQUAL(queue.size(), 8u);
+        KTEST_REQUIRE_EQUAL(queue.size(), 20u);
     }
 
+    KTEST_EXPECT_EQUAL(queue.capacity(), capacity);
     while (!queue.empty()) { KTEST_EXPECT_VALUE(queue.pop_front(), next_out++); }
     KTEST_EXPECT_EQUAL(next_in, next_out);
 }

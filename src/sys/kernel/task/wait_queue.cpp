@@ -7,57 +7,53 @@
 #include <kernel/sched/scheduler.h>
 #include <kernel/sched/thread.h>
 #include <kernel/sched/wait_queue.h>
+#include <kernel/synchronization/execution_context.h>
 
 #include <ktl/static_vector>
 
 namespace kernel::sched {
 
-void wait_queue::block_if(uint32_t mask, bool (*should_block)(void*), void* ctx) {
-    // The node lives in this frame, which survives exactly as long as the thread stays parked, so
-    // parking allocates nothing and cannot fail -- there is no OOM path out of a blocking wait.
-    // The waker unlinks the node and moves the ref out before make_ready, after which the node is
-    // dead memory nobody references; this frame only unwinds once the thread runs again.
-    wait_node node;
-    block_if(node, mask, should_block, ctx);
-}
-
-void wait_queue::block_if(wait_node& node, uint32_t mask, bool (*should_block)(void*), void* ctx) {
+bool wait_queue::block_if(uint32_t mask, bool (*should_block)(void*), void* ctx, ktl::maybe<ktime_t> deadline) {
     assert(!current_is_idle(), "block_if: idle thread cannot block");
-    if (lifecycle_log_verbose_enabled()) { g_log.debug("sched: block id={0}", current()->id()); }
-    node.mask      = mask;
-    uint64_t flags = kernel::arch::save_and_disable_interrupts();
-    Thread* parked = nullptr;
-    {
-        // The scheduler lock orders this park against the kill scan, which marks threads and reads
-        // their state under it: a thread that slipped past the scan unparked cannot then park
-        // unnoticed, and a thread the scan saw parked is claimed through the queue lock below.
-        sched_guard sched(g_sched_lock);
-        kernel::synchronization::lock_guard queue(m_lock);
-        // A killed thread must not park on a signal wait: its wake may never come, and the kill
-        // scan that would have claimed it has already run. Mask-0 waits (mutexes) still park --
-        // their wake is the holder's unlock, which always comes, and refusing them would spin.
-        ktl::ref<Thread> self = current();
-        if ((mask != 0 && self->killed()) || (should_block != nullptr && !should_block(ctx))) {
-            kernel::arch::restore_interrupts(flags);
-            return;
-        }
-        self->stats().blocks += 1;
-        self->set_state(thread_state::BLOCKED);
-        parked = self.get();
-        parked->set_parked(this, &node);
-        node.thread = ktl::move(self);
-        node.next   = m_waiters;
-        node.prev   = nullptr;
-        if (m_waiters != nullptr) { m_waiters->prev = &node; }
-        m_waiters = &node;
+    if (lifecycle_log_verbose_enabled() && kernel::arch::interrupts_enabled()) {
+        g_log.debug("sched: block id={0}", current()->id());
     }
-    // Interrupts stay off between unlock and the switch. A waker on another core may already have
-    // queued us READY; the picker there leaves us alone until this core's switch has completed
-    // (Thread::on_cpu), so the window is harmless.
-    schedule_out(switch_reason::BLOCK);
-    parked->set_parked(nullptr, nullptr);
-    kernel::arch::restore_interrupts(flags);
-    if (lifecycle_log_verbose_enabled()) { g_log.debug("sched: woke id={0}", current()->id()); }
+    // The node stays on our stack until both the waker and the deadline registry are done.
+    // Mask IRQs through the switch. An early return releases both locks before restoring IRQs.
+    wait_node node;
+    node.mask = mask;
+    {
+        kernel::synchronization::irq_off off;
+        Thread* parked;
+        {
+            // Serialize with task kill and expiry, then with ordinary signal wakers.
+            sched_guard sched(g_sched_lock);
+            kernel::synchronization::lock_guard queue(m_lock);
+            const auto& self = cur_cpu().current;
+            // A killed thread may still need to acquire a mutex (mask zero) to finish a syscall.
+            if (mask != 0 && self->killed()) { return false; }
+            if (should_block != nullptr && !should_block(ctx)) { return false; }
+            if (deadline && kernel::time::now() >= *deadline) { return false; }
+
+            self->stats().blocks += 1;
+            self->set_state(thread_state::BLOCKED);
+            parked = self.get();
+            parked->set_parked(this, &node);
+            node.thread = self;
+            node.next   = m_waiters;
+            if (m_waiters != nullptr) { m_waiters->prev = &node; }
+            m_waiters = &node;
+            if (deadline) { timed_wait_register_locked(this, &node, *deadline); }
+        }
+        // A remote wake can queue us here. Thread::on_cpu keeps us off other CPUs until switched out.
+        schedule_out(switch_reason::BLOCK);
+        parked->set_parked(nullptr, nullptr);
+        if (deadline) { timed_wait_unregister(&node); }
+    }
+    if (lifecycle_log_verbose_enabled() && kernel::arch::interrupts_enabled()) {
+        g_log.debug("sched: woke id={0}", current()->id());
+    }
+    return true;
 }
 
 // Unlink under the queue lock; the caller takes the thread ref before the node becomes dead
@@ -80,9 +76,7 @@ constexpr size_t WAKE_BATCH = 8;
 }  // namespace
 
 ktl::ref<Thread> wait_queue::claim(wait_node* node) {
-    kernel::synchronization::critical_irq_lock_guard guard(m_lock);
-    // An empty thread ref means the waiter either has not parked yet or was already taken by a
-    // signal waker; either way this claim loses the race and touches nothing.
+    kernel::synchronization::lock_guard guard(m_lock);
     if (!node->thread) { return ktl::ref<Thread>(); }
     ktl::ref<Thread> woken = ktl::move(node->thread);
     unlink(node);
@@ -140,61 +134,29 @@ namespace kernel::obj {
 
 void object_signal_wake(Object* obj) { obj->waiters().wake_matching(obj->signals()); }
 
-uint32_t Object::wait_signals(uint32_t mask) {
+static uint32_t wait_for_signals(Object& obj, uint32_t mask, ktl::maybe<ktime_t> deadline) {
     assert(mask != 0, "wait_signals: empty mask would never wake");
-    struct Ctx {
-        Object* obj;
+    struct Check {
+        Object& obj;
         uint32_t mask;
+        uint32_t observed;
+    } check{obj, mask, 0};
+    auto pending = [](void* p) {
+        auto& c    = *static_cast<Check*>(p);
+        c.observed = c.obj.signals();
+        return (c.observed & c.mask) == 0;
     };
-    Ctx ctx{this, mask};
-    uint32_t cur = signals();
-    // A killed thread falls out with whatever signals are current -- block_if refuses to park it,
-    // so looping on would busy-spin. The caller's syscall return is moot; the thread exits at the
-    // syscall boundary.
-    while ((cur & mask) == 0 && !kernel::sched::current()->killed()) {
-        // The predicate re-checks under the queue lock; a signal_set that ran between our check
-        // and the park either flips the predicate or finds the node via wake_matching.
-        m_waiters.block_if(
-            mask,
-            [](void* p) {
-                auto* c = static_cast<Ctx*>(p);
-                return (c->obj->signals() & c->mask) == 0;
-            },
-            &ctx);
-        cur = signals();
+    // Check once without locking, then again under the queue lock to close the race with
+    // signal_set. A rejected park has already observed a signal, a kill, or the deadline.
+    while (pending(&check) && (!deadline || kernel::time::now() < *deadline)) {
+        if (!obj.waiters().block_if(mask, pending, &check, deadline)) { break; }
     }
-    return cur;
+    return check.observed;
 }
 
+uint32_t Object::wait_signals(uint32_t mask) { return wait_for_signals(*this, mask, {}); }
 uint32_t Object::wait_signals_deadline(uint32_t mask, ktime_t deadline) {
-    assert(mask != 0, "wait_signals_deadline: empty mask would never wake");
-    struct Ctx {
-        Object* obj;
-        uint32_t mask;
-        ktime_t deadline;
-    };
-    Ctx ctx{this, mask, deadline};
-    uint32_t cur = signals();
-    while ((cur & mask) == 0 && kernel::time::now() < deadline && !kernel::sched::current()->killed()) {
-        // The node lives in this frame and the registry entry points at it; register before
-        // parking so the expiry scan can find the node, and unregister after every wake before
-        // the next iteration reuses the frame. The predicate re-checks the deadline under the
-        // queue lock: if the expiry scan already ran past a not-yet-parked node (claim finds no
-        // thread and leaves the entry), the predicate refuses the park instead of sleeping
-        // forever on a deadline nobody watches anymore.
-        kernel::sched::wait_node node;
-        kernel::sched::timed_wait_register(&m_waiters, &node, deadline);
-        m_waiters.block_if(
-            node, mask,
-            [](void* p) {
-                auto* c = static_cast<Ctx*>(p);
-                return (c->obj->signals() & c->mask) == 0 && kernel::time::now() < c->deadline;
-            },
-            &ctx);
-        kernel::sched::timed_wait_unregister(&node);
-        cur = signals();
-    }
-    return cur;
+    return wait_for_signals(*this, mask, deadline);
 }
 
 }  // namespace kernel::obj

@@ -26,7 +26,7 @@ struct cpu_sched {
     // Outgoing thread of the in-flight switch; dropped by sched_finish_switch() on the incoming
     // thread's stack so a dead thread's final ref never dies on its own stack.
     ktl::ref<Thread> previous;
-    // Anchors per-thread cycle accounting between switch_to and stats_snapshot.
+    // Anchors per-thread cycle accounting between prepare_switch_locked and stats_snapshot.
     uint64_t last_switch_ts = 0;
     uint64_t switches       = 0;
 };
@@ -40,9 +40,13 @@ cpu_sched& cpu_at(size_t index);
 // contents move over under the lock (within the reservation, so no allocation), and the old
 // storage dies after the unlock.
 template <typename C> bool grow_under_sched_lock(C& live, size_t capacity) {
+    {
+        sched_guard guard(g_sched_lock);
+        if (live.capacity() >= capacity) { return true; }
+    }
     C fresh;
     if (!fresh.reserve(capacity)) { return false; }
-    C old;
+    C old;  // Recheck under the lock: another spawn may have grown the container meanwhile.
     {
         sched_guard guard(g_sched_lock);
         if (live.capacity() >= capacity) { return true; }
@@ -84,20 +88,19 @@ void trace_push(trace_kind kind, switch_reason reason, uint64_t from, uint64_t t
 
 // Sleep machinery lives in sleep.cpp. wake_due_sleepers runs from the tick handler; all three are
 // called with g_sched_lock held.
-void wake_due_sleepers();
+void wake_due_sleepers(ktime_t now);
 size_t sleeper_count();
 // Pull `thread` out of the sleeper list before its deadline and make it ready; false if it is not
 // sleeping. Task kill's path for waking a killed sleeper early.
 bool wake_sleeper(Thread* thread);
 
 // Timed waits also live in sleep.cpp: waiters parked on an object's wait queue with a deadline.
-// The registry entry points at the wait node on the waiter's stack; register before parking,
-// unregister after waking (tolerant of the expiry scan having removed the entry first). The
-// expiry scan runs from the tick handler alongside wake_due_sleepers, under g_sched_lock.
+// Publish the on-stack wait node while parking under g_sched_lock. Unregister on resumption
+// before the frame unwinds. The tick scan may already have removed the entry.
 struct wait_node;
 class wait_queue;
-void timed_wait_register(wait_queue* queue, wait_node* node, ktime_t wake_at);
+void timed_wait_register_locked(wait_queue* queue, wait_node* node, ktime_t wake_at);
 void timed_wait_unregister(wait_node* node);
-void wake_due_timed_waits();
+void wake_due_timed_waits(ktime_t now);
 
 }  // namespace kernel::sched

@@ -305,11 +305,8 @@ KTEST_CASE(userspace_shell_batch) {
     for (int i = 0; i < 500 && seen < count; ++i) {
         sleep_ticks(1);
         cursor = g_log.for_each(cursor, [&](const kernel::log_message* message) {
-            // The shared debug line can retain another client's prefix during a flush (#17).
             const ktl::string_view line(message->text.c_str());
-            if (seen == count || !line.starts_with("user: ")) { return; }
-            const auto suffix = expected[seen];
-            if (line.size() >= suffix.size() && line.substr(line.size() - suffix.size()) == suffix) { ++seen; }
+            if (seen < count && line.starts_with("user: ") && line.substr(6) == expected[seen]) { ++seen; }
         });
     }
     KTEST_EXPECT_EQUAL(seen, count);

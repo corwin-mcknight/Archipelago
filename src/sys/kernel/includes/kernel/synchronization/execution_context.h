@@ -59,25 +59,30 @@ class critical_section {
     critical_section& operator=(const critical_section&) = delete;
 };
 
-class critical_irq_section {
+// Mask local interrupts without changing preemption depth. A scheduler handoff can
+// span this scope, but cannot span a critical section.
+class irq_off {
    public:
-    critical_irq_section() : m_flags(kernel::arch::save_and_disable_interrupts()) {
-        auto& context = current_execution_context();
-        ++context.irq_depth;
-        preempt_disable();
-    }
-    ~critical_irq_section() {
-        auto& context = current_execution_context();
-        if (context.irq_depth == 0) { panic("critical_irq_section: unbalanced exit"); }
-        --context.irq_depth;
-        preempt_enable();
-        kernel::arch::restore_interrupts(m_flags);
-    }
-    critical_irq_section(const critical_irq_section&)            = delete;
-    critical_irq_section& operator=(const critical_irq_section&) = delete;
+    irq_off() : m_flags(kernel::arch::save_and_disable_interrupts()) {}
+    irq_off(const irq_off&)            = delete;
+    irq_off& operator=(const irq_off&) = delete;
+    ~irq_off() { kernel::arch::restore_interrupts(m_flags); }
 
    private:
     uint64_t m_flags;
+};
+
+class critical_irq_section {
+   public:
+    critical_irq_section() {
+        auto& context = current_execution_context();
+        ++context.irq_depth;
+        ++context.preempt_depth;
+    }
+    ~critical_irq_section();
+
+   private:
+    irq_off m_off;
 };
 
 }  // namespace kernel::synchronization

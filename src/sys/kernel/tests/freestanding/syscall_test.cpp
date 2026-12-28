@@ -1,3 +1,4 @@
+#include <kernel/log.h>
 #include <kernel/mm/vm_aspace.h>
 #include <kernel/obj/channel.h>
 #include <kernel/obj/event.h>
@@ -14,6 +15,32 @@ using namespace kernel::sched;
 using namespace kernel::syscalls;
 
 KTEST_MODULE("kernel/syscalls");
+
+// Force a second writer between two syscalls of the first. Both use the same
+// read-only test bytes so the only state distinguishing them is the thread.
+KTEST_CASE(syscall_debug_lines_follow_the_writer) {
+    kernel::mm::vm_aspace aspace;
+    KTEST_REQUIRE_TRUE(aspace.init());
+    KTEST_UNWRAP(buffer, ipc_buffer::create(aspace, 1, 0));
+    KTEST_UNWRAP(bytes, buffer.range(0, 9));
+    bytes.write("oneB\ntwo\n", 9);
+    auto task = ktl::make_ref<Task>();
+    KTEST_REQUIRE_TRUE(task);
+    Thread a(task), b(task);
+    a.set_ipc(buffer);
+    b.set_ipc(buffer);
+    auto cursor = g_log.for_each(0, [](const kernel::log_message*) {});
+    KTEST_REQUIRE_EQUAL(sys_write(a, 0, 3), 3u);
+    KTEST_REQUIRE_EQUAL(sys_write(b, 3, 2), 2u);
+    KTEST_REQUIRE_EQUAL(sys_write(a, 5, 4), 4u);
+    bool second = false, first = false;
+    g_log.for_each(cursor, [&](const kernel::log_message* message) {
+        ktl::string_view line(message->text.c_str());
+        if (line == "user: B") { second = true; }
+        if (line == "user: onetwo") { first = true; }
+    });
+    KTEST_EXPECT_ALL(second, first);
+}
 
 static void check_pair_install(const IpcRange& output) {
     HandleTable table;

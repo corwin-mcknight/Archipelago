@@ -95,6 +95,38 @@ KTEST_CASE(sched_block_and_wake) {
     }
 }
 
+KTEST_CASE(sched_rejected_park_preserves_interrupts) {
+    wait_queue queue;
+    auto reject = [](void*) { return false; };
+    // Capture the result before restoring the test runner's flags, even on a broken path.
+    auto saved  = kernel::arch::save_and_disable_interrupts();
+    queue.block_if(0, reject, nullptr);
+    bool masked = !kernel::arch::interrupts_enabled();
+    kernel::arch::enable_interrupts();
+    queue.block_if(0, reject, nullptr);
+    bool enabled = kernel::arch::interrupts_enabled();
+    kernel::arch::restore_interrupts(saved);
+    KTEST_EXPECT_ALL(masked, enabled, !queue.has_waiters());
+
+    // An absolute deadline at tick zero is already due, distinct from an untimed wait.
+    KTEST_EXPECT_FALSE(queue.block_if(1, nullptr, nullptr, ktime_t{0}));
+    KTEST_EXPECT_FALSE(queue.has_waiters());
+
+    // Model a kill during a syscall. Keep the worker inside the syscall until it
+    // records its flags, so a timer cannot terminate it before the observation.
+    bool restored = false;
+    auto killed   = [&] {
+        kernel::synchronization::syscall_enter();
+        current()->set_killed();
+        sleep_ticks(1);
+        restored = kernel::arch::interrupts_enabled();
+        kernel::synchronization::syscall_exit();
+    };
+    KTEST_UNWRAP(worker, spawn_fn("killed-sleep", killed));
+    worker->wait_signals(Thread::SIGNAL_TERMINATED);
+    KTEST_EXPECT_ALL(restored, worker->stats().sleeps == 0);
+}
+
 KTEST_CASE(sched_mutex_blocks_and_wakes) {
     kernel::synchronization::mutex mtx;
     volatile int phase = 0;
