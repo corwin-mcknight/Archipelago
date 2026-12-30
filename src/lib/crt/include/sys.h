@@ -41,6 +41,23 @@ uint64_t sys_handle_remove_rights(uint64_t handle, uint64_t rights);
 uint64_t sys_handle_duplicate(uint64_t handle, uint64_t rights_mask);
 uint64_t sys_obj_info(uint64_t handle);
 
+// Raw request at an IPC offset, or the helpers below, which use the last
+// sizeof(abi_registry_request) bytes of this thread's IPC buffer as scratch.
+uint64_t sys_registry(uint64_t operation, uint64_t request_offset);
+uint64_t sys_registry_create(uint64_t factory);
+uint64_t sys_registry_reserve(uint64_t admin, const char* name);
+// Successful publication consumes the endpoint. Give its peer to the provider
+// to receive CONNECTION envelopes and server endpoints.
+uint64_t sys_registry_publish_service(uint64_t admin, const char* name, uint64_t endpoint);
+uint64_t sys_registry_publish_object(uint64_t admin, const char* name, uint64_t object, uint64_t rights);
+uint64_t sys_registry_new_view(uint64_t source);
+uint64_t sys_registry_derive(uint64_t source);
+uint64_t sys_registry_alias(uint64_t target, const char* local, uint64_t source, const char* source_name);
+uint64_t sys_registry_remove(uint64_t target, const char* local);
+uint64_t sys_registry_acquire(uint64_t view, const char* local);
+// Returns the byte count excluding the added NUL. Capacity must include the NUL.
+uint64_t sys_registry_name_at(uint64_t view, uint64_t index, char* name, size_t capacity);
+
 // Emit [offset, offset + length) of the IPC buffer. Returns the kernel's result: bytes written,
 // or a negative error code.
 uint64_t sys_write(uint64_t offset, uint64_t length);

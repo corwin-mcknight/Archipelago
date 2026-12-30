@@ -19,7 +19,11 @@ struct channel_state {
     static void operator delete(void* ptr);
 
     kernel::synchronization::mutex lock;
-    Channel* ends[2] = {nullptr, nullptr};
+    Channel* ends[2]  = {nullptr, nullptr};
+    ObjectId provider = 0;  // Set once on the dedicated control pair.
+    // A pending connection cannot carry the control endpoint that owns its offer.
+    // The provider clears this on dequeue without taking the connection's lock.
+    ktl::atomic<ObjectId> pending_provider{0};
 
     struct message_queue {
         MessageBuffer slots[Channel::QUEUE_DEPTH];
@@ -59,7 +63,7 @@ void MessageBuffer::release_handles() {
     m_handle_count = 0;
 }
 
-bool MessageBuffer::carries_endpoint_from_pair(const Channel& channel) const {
+bool MessageBuffer::creates_channel_cycle(const Channel& channel) const {
     auto& escrow = kernel::sched::kernel_task()->handles();
     for (size_t i = 0; i < m_handle_count; i++) {
         auto handle = escrow.verify(m_handles[i], 0);
@@ -67,7 +71,10 @@ bool MessageBuffer::carries_endpoint_from_pair(const Channel& channel) const {
         auto verified = handle.unwrap();
         if (verified.object->type_id() != Channel::TYPE_ID) { continue; }
         auto endpoint = ktl::static_ref_cast<Channel>(verified.object);
-        if (endpoint->m_state.get() == channel.m_state.get()) { return true; }
+        if (endpoint->m_state.get() == channel.m_state.get() ||
+            endpoint->id() == channel.m_state->pending_provider.load()) {
+            return true;
+        }
     }
     return false;
 }
@@ -91,22 +98,61 @@ ktl::result<Channel::Pair> Channel::create() {
 }
 
 Channel::~Channel() {
-    kernel::synchronization::lock_guard guard(m_state->lock);
-    m_state->ends[m_side] = nullptr;
-    if (Channel* peer = m_state->ends[m_side ^ 1]) {
-        peer->signal_clear(SIGNAL_WRITABLE);
-        peer->signal_set(SIGNAL_PEER_CLOSED);
+    bool drop_offers;
+    {
+        kernel::synchronization::lock_guard guard(m_state->lock);
+        m_state->ends[m_side] = nullptr;
+        if (Channel* peer = m_state->ends[m_side ^ 1]) {
+            peer->signal_clear(SIGNAL_WRITABLE);
+            peer->signal_set(SIGNAL_PEER_CLOSED);
+        }
+        drop_offers = m_state->provider == id();
+    }
+    // A dormant registration can retain the other end indefinitely. Nobody can access
+    // this queue after ends[m_side] is cleared, so close unaccepted servers outside the lock.
+    if (drop_offers) {
+        for (auto& slot : m_state->inbound[m_side].slots) { slot = MessageBuffer{}; }
     }
 }
 
-ktl::result<void> Channel::write(MessageBuffer message) {
-    // Queuing either endpoint of this pair would make the queue own an endpoint that owns the
-    // queue. Reject it before taking the state lock; dropping the message then closes its escrow.
-    if (message.carries_endpoint_from_pair(*this)) { return ktl::err(ktl::errc::invalid_operation); }
+ktl::result<ktl::ref<Channel>> Channel::take_publisher(HandleTable& table, HandleId id) {
+    auto verified = table.get<Channel>(id, RIGHT_WRITE | RIGHT_TRANSFER);
+    if (verified.is_err()) { return ktl::err(verified.unwrap_err()); }
+    auto sender = verified.unwrap();
+    auto& state = *sender->m_state;
+    kernel::synchronization::lock_guard guard(state.lock);
+    auto* receiver = state.ends[sender->m_side ^ 1];
+    if (!receiver) { return ktl::err(ktl::errc::peer_closed); }
+    // Neither preloaded offers nor replies carrying a reference back to a view may be retained.
+    if (state.provider || state.inbound[0].count || state.inbound[1].count) {
+        return ktl::err(ktl::errc::invalid_operation);
+    }
+    // The verified reference pins this endpoint. A racing transfer or close invalidates the id.
+    auto removed = table.close(id);
+    if (removed.is_err()) { return ktl::err(removed.unwrap_err()); }
+    state.provider = receiver->id();
+    receiver->signal_clear(SIGNAL_WRITABLE);
+    return ktl::result<ktl::ref<Channel>>::ok(ktl::move(sender));
+}
+
+void Channel::mark_pending_offer(const Channel& publisher) {
+    // The provider ID is immutable once take_publisher returns.
+    m_state->pending_provider.store(publisher.m_state->provider);
+}
+
+ktl::result<void> Channel::write(MessageBuffer message) { return enqueue(ktl::move(message), false); }
+
+ktl::result<void> Channel::enqueue(MessageBuffer message, bool connection) {
+    // Reject a return path into this pair or the queue holding its unaccepted server.
+    // Dropping the message outside the state lock closes its escrow.
+    if (message.creates_channel_cycle(*this)) { return ktl::err(ktl::errc::invalid_operation); }
 
     kernel::synchronization::lock_guard guard(m_state->lock);
     Channel* peer = m_state->ends[m_side ^ 1];
     if (!peer) { return ktl::err(ktl::errc::peer_closed); }
+    if (connection ? m_state->provider != peer->id() : m_state->provider != 0) {
+        return ktl::err(ktl::errc::invalid_operation);
+    }
 
     auto& queue = m_state->inbound[m_side ^ 1];
     if (queue.count == QUEUE_DEPTH) { return ktl::err(ktl::errc::capacity_exhausted); }
@@ -147,6 +193,10 @@ ktl::result<MessageBuffer> Channel::read(size_t max_bytes, size_t max_handles) {
     if (oversized) {
         discarded = ktl::move(message);
         return ktl::err(ktl::errc::truncated);
+    }
+    if (m_state->provider == id() && message.m_handle_count == 1) {
+        auto server = sched::kernel_task()->handles().get<Channel>(message.m_handles[0]);
+        if (server.is_ok()) { server.unwrap()->m_state->pending_provider.store(0); }
     }
     return ktl::result<MessageBuffer>::ok(ktl::move(message));
 }

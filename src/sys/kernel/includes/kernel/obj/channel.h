@@ -76,7 +76,7 @@ class MessageBuffer {
    private:
     friend class Channel;
 
-    bool carries_endpoint_from_pair(const Channel& channel) const;
+    bool creates_channel_cycle(const Channel& channel) const;
 
     void adopt_handles(MessageBuffer& other) {
         m_handle_count = other.m_handle_count;
@@ -153,6 +153,12 @@ class Channel : public Object {
 
    private:
     friend class MessageBuffer;
+    friend class RegistryView;
+
+    // A published pair carries only kernel-issued connection offers, towards the provider.
+    static ktl::result<ktl::ref<Channel>> take_publisher(HandleTable& table, HandleId id);
+    void mark_pending_offer(const Channel& publisher);
+    ktl::result<void> enqueue(MessageBuffer message, bool connection);
 
     ktl::ref<channel_state> m_state;
     uint32_t m_side;

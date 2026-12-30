@@ -125,7 +125,10 @@ ktl::result<ktl::ref<Task>> start_prepared_user_task(const char* name, kernel::m
         endowed   = escrow_into(boot, task, RIGHT_READ | RIGHT_WRITE) &&
                     escrow_into(boot, thread, RIGHT_READ | RIGHT_WAIT) &&
                     escrow_into(boot, thread_factory, RIGHT_WRITE | RIGHT_DUPLICATE);
-        if (endowed && factory) { endowed = escrow_into(boot, factory, RIGHT_WRITE | RIGHT_DUPLICATE); }
+        if (endowed && factory) {
+            if (!parent_end_out) { factory->enable_registry_for(task->id()); }
+            endowed = escrow_into(boot, factory, RIGHT_WRITE | RIGHT_DUPLICATE);
+        }
         if (endowed) { endowed = pair.first->write(ktl::move(boot)).is_ok(); }
     }
     if (!endowed) {

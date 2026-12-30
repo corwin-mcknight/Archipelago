@@ -1,7 +1,7 @@
 # Capability Registry
 
 > [!info] Accepted design
-> Today init brokers named connections over bootstrap mailboxes. See [Service Coordination](Service%20Coordination.md) for the implemented protocol. The registry below is a kernel facility with its own interface.
+> The [kernel interface](../Kernel/Capability%20Registry.md) implements named registrations, transferable views and immediate acquisition. Provider activation and catalog policy belong to userspace. [Service Coordination](Service%20Coordination.md) describes coordinator traffic on bootstrap mailboxes.
 
 The **global registry** maps each canonical name to one registration. A **RegistryView** is a capability that presents selected names to a client. An [entitlement](Entitlements.md) authorizes a particular operation. A handle carries rights over a particular object. Possessing one of these does not imply the others.
 

@@ -31,6 +31,7 @@ uint64_t dispatch(sched::Thread& self, uint64_t nr, uint64_t a0, uint64_t a1, ui
         case kernel::syscall::SYS_PORT_WAIT: return sys_port_wait(self, a0, a1, a2);
         case ABI_SYS_THREAD_START: return sys_thread_start(self, a0, a1, a2);
         case ABI_SYS_THREAD_EXIT: return 0;
+        case kernel::syscall::SYS_REGISTRY: return sys_registry(self, a0, a1);
         case ABI_SYS_TASK_BUILD_CREATE: return sys_task_build_create(self, a0, a1, a2);
         case ABI_SYS_TASK_BUILD_MAP: return sys_task_build_map(self, a0, a1, a2);
         case ABI_SYS_TASK_BUILD_START: return sys_task_build_start(self, a0, a1, a2, a3);

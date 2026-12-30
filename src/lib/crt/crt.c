@@ -84,6 +84,10 @@ uint64_t sys_handle_duplicate(uint64_t handle, uint64_t rights_mask) {
 }
 uint64_t sys_obj_info(uint64_t handle) { return syscall1(ABI_SYS_OBJ_INFO, handle); }
 
+uint64_t sys_registry(uint64_t operation, uint64_t request_offset) {
+    return syscall2(ABI_SYS_REGISTRY, operation, request_offset);
+}
+
 uint64_t sys_write(uint64_t offset, uint64_t length) { return syscall2(ABI_SYS_WRITE, offset, length); }
 
 size_t sys_stage(size_t offset, const char* s) {

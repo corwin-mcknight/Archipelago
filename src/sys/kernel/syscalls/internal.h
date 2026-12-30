@@ -28,6 +28,7 @@ uint64_t sys_task_kill(obj::HandleTable& table, uint64_t handle);
 uint64_t sys_task_status(obj::HandleTable& table, uint64_t handle);
 
 uint64_t sys_write(sched::Thread& self, uint64_t offset, uint64_t length);
+uint64_t sys_registry(sched::Thread& self, uint64_t operation, uint64_t request_offset);
 uint64_t sys_channel_create(sched::Thread& self, uint64_t offset);
 uint64_t sys_channel_send(sched::Thread& self, uint64_t handle, uint64_t offset, uint64_t length,
                           uint64_t handles_offset, uint64_t handle_count);
