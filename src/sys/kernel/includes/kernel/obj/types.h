@@ -17,9 +17,9 @@ constexpr TypeId VMO            = 4;
 constexpr TypeId THREAD         = 5;
 constexpr TypeId TASK           = 6;
 // 7 was SEMAPHORE, removed.
-constexpr TypeId CHANNEL        = 8;
+constexpr TypeId CHANNEL        = ABI_TYPE_CHANNEL;
 constexpr TypeId PORT           = 9;
-constexpr TypeId SOCKET         = 10;
+constexpr TypeId SOCKET         = ABI_TYPE_SOCKET;
 constexpr TypeId TASK_FACTORY   = 11;
 constexpr TypeId THREAD_FACTORY = 12;
 }  // namespace type_ids

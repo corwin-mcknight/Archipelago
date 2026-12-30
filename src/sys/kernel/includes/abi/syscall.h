@@ -50,6 +50,11 @@
 #define ABI_HANDLE_RESTRICT_RETAIN 0ull
 #define ABI_HANDLE_RESTRICT_REMOVE 1ull
 
+// Public type identifiers used to validate capability attachments (low word of OBJ_INFO).
+#define ABI_TYPE_CHANNEL 8u
+#define ABI_TYPE_SOCKET 10u
+#define ABI_TYPE_REGISTRY_VIEW 13u
+
 // Handle rights, also reported by SYS_OBJ_INFO. Object types admit only a subset of these bits.
 #define ABI_RIGHT_READ (1u << 0)
 #define ABI_RIGHT_WRITE (1u << 1)

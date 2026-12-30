@@ -50,7 +50,24 @@ The runtime presents a **versioned plain-data record** usable from any language.
 
 **There are no environment variables.** The shell owns `cd`, its current directory and its command search configuration. Callers choose a working directory for each launch. Relative paths and parent navigation are userspace conventions. The informational path cannot authorize an operation. Filesystem isolation is a separate namespace concern.
 
-A startup record is one logical unit. [Channel messages](IPC%20Primitives.md#messages) currently carry at most four handles. Three streams, a directory and a view already exceed that limit. Current directory channels are move-only. Supplying the working directory must leave the shell with a usable directory of its own. An implementation must account for framing, missing or truncated attachments and cleanup before running application code. The existing kernel bootstrap self handles and the loader's private control protocol remain distinct.
+### Native record v1
+
+The [public C header](../../src/lib/crt/include/startup.h) and [checked decoder](../../src/lib/crt/record.c) define the same fixed-width representation on both architectures. The first message is `startup_record`, aligned to four bytes, using little-endian integers. Only `size` bytes are transmitted. The fixed prefix occupies 220 bytes. Up to 1536 bytes of string data follow it.
+
+| Offset | Layout |
+| --- | --- |
+| 0 | 32-bit magic `APST`, 16-bit version 1, 16-bit size |
+| 8 | Three 16-bit counts for handles, arguments and endowments |
+| 14 | Five 16-bit slots for the working directory, view, input, output and diagnostics |
+| 24 | Working directory string, encoded as two 16-bit integers giving byte offset from the text area and byte length |
+| 28 | 16 argument entries, each holding a 16-bit tag, 16-bit slot and string pair |
+| 156 | Eight endowment entries with the same layout, using the string as the name |
+
+Strings are well-formed UTF-8 with a checked trailing NUL outside their length and no embedded NUL. Tag 1 denotes a string with slot zero. Tag 2 denotes a capability with an empty string pair for positional arguments or a unique nonempty name for endowments. Slot zero means absent. Every transferred handle occupies exactly one slot numbered from one. The working directory uses an absolute path and a channel. The application entry adapter requires both directory and view. Input may be absent. Output and diagnostics arrive together, or both are absent for detached diagnostics. The receiver checks socket types and directional rights.
+
+**Delivery and lifetime.** The kernel's initial self handles arrive separately. The [startup transport](../../src/lib/crt/startup.c) attaches up to four handles to the first message and sends any remainder in groups of four, with a possibly shorter final group. Each continuation has the same 32-bit magic and 16-bit version followed by the 16-bit first slot of that group. A maximum-size packet fills the eight-message queue. Senders wait at most two seconds per frame for space, allowing the runtime to consume its self message. Missing, malformed, out-of-order or oversized frames discard the partial record and close received handles. A successful add transfers ownership to the packet. Sending consumes the packet even on failure.
+
+The ordinary CRT adapter calls `int app_main(const startup*)` only after complete validation. It holds the local record and handle vector in static storage. Applications own their received handles and can close or transfer them. Returning an integer supplies the exit status. Bootstrap services that define `main(void)` retain their private protocols. No pointer or process-local handle number crosses the wire.
 
 ## Foreground completion
 
