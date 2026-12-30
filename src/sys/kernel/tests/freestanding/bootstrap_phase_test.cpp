@@ -94,3 +94,8 @@ KTEST_CASE(bootstrap_invalid_order_rejected_before_launch) {
     const ktl::string_view expected[] = {"coord: phase 2 files: file providers must be ready first"};
     phases("phase elf_loader\nphase files\nphase initrd_fs ramfs\n", expected, false);
 }
+
+KTEST_CASE(bootstrap_requires_scheduled_catalog_provider) {
+    const ktl::string_view expected[] = {"coord: required provider not scheduled earlier"};
+    phases("phase elf_loader\nbatch selftest\n", expected, false);
+}

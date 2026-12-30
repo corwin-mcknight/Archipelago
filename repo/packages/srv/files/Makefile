@@ -10,7 +10,8 @@ files ramfs initrd_fs:
 
 pkg_install:
 	mkdir -p $(D)/usr/share/initrd/bootstrap $(D)/usr/share/initrd/data $(D)/usr/include/fileservice
-	cp $(OBJ_DIR)/files/files.elf $(OBJ_DIR)/ramfs/ramfs.elf $(OBJ_DIR)/initrd_fs/initrd_fs.elf $(D)/usr/share/initrd/bootstrap/
+	$(call install_program,files/files.elf,bootstrap/files.elf,manifest.json)
+	cp $(OBJ_DIR)/ramfs/ramfs.elf $(OBJ_DIR)/initrd_fs/initrd_fs.elf $(D)/usr/share/initrd/bootstrap/
 	cp $(LIVE_SOURCES)/file_service.txt $(D)/usr/share/initrd/data/
 	cp $(LIVE_SOURCES)/hello.txt $(D)/usr/share/initrd/
 	cp $(LIVE_SOURCES)/include/fileservice/protocol.h $(D)/usr/include/fileservice/

@@ -81,9 +81,13 @@ The [[IPC Primitives#Messages|message header region]] of the full design maps on
 The kernel leaves envelopes in transit opaque. It originates INITRD as init's parent and CONNECTION on dedicated registry publication channels.
 
 ## Names and Connections
-The coordinator handles two requests for service discovery, REGISTER and CONNECT.
+Init indexes the embedded manifests in `bootstrap/*.elf` while the initrd is mapped. The **boot catalog** matches exact provider names. The configured phases still choose what starts. Init rejects ambiguous declarations, required cycles, missing required versions and dependencies that would start too late. Optional services do not constrain phase order. Providers marked `on-launch` or `on-demand` can remain installed outside the schedule. Init does not start them automatically yet.
 
-**Register** claims a name -- a flat lowercase string, no hierarchy.
+Each configured child gets local aliases copied from its manifest, bounded by the coordinator's 31-byte name limit. Only the copied names and references to the parsed configuration survive as active bindings after init releases the archive. Init supplies `com.archipelago.executable.run` through its existing **LAUNCH** endpoint. The private ELF loader remains a separate task.
+
+**QUERY** takes a local alias as its payload and returns a status with the same transaction ID and no handles. A live target returns zero. An undeclared alias returns `ABI_ERR_RIGHTS_VIOLATION`, a missing version returns `ABI_ERR_NOT_FOUND`, and an installed provider without a current registration returns `ABI_ERR_UNAVAILABLE`. The query reports discovery only. It grants no operation rights.
+
+**Register** claims a flat name. Init reserves configured service names for their startup handshakes. After a provider exits, the reservation persists and its registration disappears.
 No handle accompanies it; a name is a claim, not an endpoint.
 Init associates the registration with a mailbox and removes its names on `PEER_CLOSED`. Channel closure and task termination are distinct observations.
 
@@ -92,7 +96,9 @@ The coordinator mints a fresh channel pair, replies to the client with one end, 
 Every client gets a private channel: per-client hangup, per-client flow control, and -- later -- per-client rights, since the coordinator can restrict either end before handing it over.
 A server's event loop learns of new clients as messages on the mailbox it already watches, and binds each arriving channel to its [[IPC Primitives#Ports|port]].
 
-A connect for a name nobody has registered parks until the name appears; the txid makes the late reply unambiguous.
+For a declared alias, **CONNECT** uses the selected provider's current registration and fails immediately if absent. The built-in launch endpoint accepts LAUNCH directly. The self-test queries `run` and `storage`, then connects to `storage` to read a file through `com.archipelago.files.v1`. This bootstrap protocol does not yet construct application RegistryViews.
+
+A legacy connect for an undeclared name nobody has registered parks until the name appears; the txid makes the late reply unambiguous.
 Boot ordering therefore does not matter -- a client may connect before its server has started.
 A name that never appears parks the request forever, which is acceptable while clients wait with bounded timeouts; a negative-reply policy can be added as an opcode later.
 
