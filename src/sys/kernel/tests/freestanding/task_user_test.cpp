@@ -283,6 +283,9 @@ KTEST_CASE(coordinator_boot) {
         }
         return false;
     };
+    auto executor = find_task_named("executor");
+    KTEST_REQUIRE_TRUE(executor);
+    KTEST_EXPECT_FALSE(has_factory(executor));
     KTEST_EXPECT_TRUE(has_factory(loader));
     KTEST_EXPECT_FALSE(has_factory(coordinator));
     KTEST_EXPECT_FALSE(has_factory(echo));

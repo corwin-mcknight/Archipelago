@@ -84,6 +84,16 @@ sys/elf_loader:
     - "lib/crt"
     - "lib/elf"
 
+sys/executor:
+  description: "Userspace executable snapshot preparation"
+  supports_live_sources: true
+  live_source_path: "sys/executor"
+  dependencies:
+    - "sys/kernel-headers"
+    - "lib/crt"
+    - "lib/elf"
+    - "srv/files"
+
 sys/shell:
   description: "Userspace shell loaded through the file service"
   supports_live_sources: true
