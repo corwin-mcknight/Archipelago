@@ -6,7 +6,7 @@ The syscall interface is the boundary between userspace and the kernel. The inst
 
 ### Entry and dispatch
 
-x86_64 enters through [`SYSCALL`](../../src/sys/kernel/x86_64/syscall_entry.s) and returns via `SYSRET`. RISC-V enters through [`ecall`](../../src/sys/kernel/riscv64/trap.cpp) and returns via `sret`. Both enter the shared [dispatcher](../../src/sys/kernel/syscalls/dispatch.cpp) on the calling thread's kernel stack with local interrupts masked. Entry preserves six argument slots. Current operations use at most five.
+x86_64 enters through [`SYSCALL`](../../src/sys/kernel/x86_64/syscall_entry.s) and returns via `SYSRET`. RISC-V enters through [`ecall`](../../src/sys/kernel/riscv64/trap.cpp) and returns via `sret`. Both enter the shared [dispatcher](../../src/sys/kernel/syscalls/dispatch.cpp) on the calling thread's kernel stack with local interrupts masked. Entry preserves six argument slots. `CHANNEL_RECV_CONTEXT` uses all six to return [sender attribution](../Kernel/Entitlements.md#authenticated-channel-requests) in a separate IPC buffer window.
 
 A single switch invokes operation handlers in the [syscalls directory](../../src/sys/kernel/syscalls). The dispatcher pins the calling thread, whose task supplies the handle table and address space. Typed operations use `HandleTable::get<T>()` to check handle validity, type, and rights in that order. Generic object operations use `verify()`. Handle mutations validate inside the table operation itself. An acquired object reference remains valid after unlocking the table, including across a concurrent handle close.
 
@@ -30,9 +30,9 @@ Channel sends fail immediately when the peer queue is full, and receives return 
 
 Userspace can write debugging output through `SYS_WRITE` and exchange byte streams through socket handles. The debug write emits bytes from the caller's IPC buffer and has no console object or handle behind it. Each thread buffers its own partial debug line across writes and CPU migrations. A newline or 120 buffered bytes emits one kernel log record. The kernel ABI has no dedicated standard-stream operations. The userspace file service also uses IPC. See [File Service](File%20Service.md).
 
-## Planned extensions
+## Service interfaces
 
-The [Capability Registry](Capability%20Registry.md) needs an explicit kernel interface independent of bootstrap channels. [Per-message sender attribution](Entitlements.md#requests-and-delegated-resources) also extends the current ABI. Ordinary applications request execution from a userspace service.
+The [Capability Registry](../Kernel/Capability%20Registry.md) has an explicit kernel interface independent of bootstrap channels. [Sender context](../Kernel/Entitlements.md) identifies the task responsible for each send. Execution policy belongs to the userspace executor.
 
 The interactive shell already receives [standard streams](Standard%20Streams.md). Foreground sharing extends that mechanism to applications without requiring a dedicated console server.
 

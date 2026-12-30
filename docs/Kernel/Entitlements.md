@@ -22,6 +22,16 @@ Stage an `abi_entitlement_rule` in the IPC buffer with `sys_copy_out` and call `
 
 Pass the loader a duplicate narrowed to TRANSFER. After CREATE and before START, the loading thread calls `sys_task_build_set(factory, set)`. Binding seals the declarations permanently and the dormant construction retains a reference. A second bind, including through another duplicate, fails. ABORT and worker teardown release the construction's reference. No grant or administration handle is installed in the child's handle table. The task may obtain its own read-only set handle with `sys_entitlement_self()`.
 
+## Authenticated channel requests
+
+Services that need sender authority call `sys_channel_recv_context(channel, offset, capacity, handles_offset, handle_capacity, context_offset)`. The last argument selects a separate `abi_sender_context` in the receiving thread's IPC buffer. The three nonempty windows must be disjoint across their full capacities. Offset zero is valid. On success the return value still packs the delivered handle count above the byte count. The context consumes none of the four handle slots.
+
+The kernel stamps each send with the calling task's **boot-unique object ID** and pins its **live entitlement set**. Kernel bootstrap messages identify the kernel task, whose empty set gives no implicit privilege. The queue retains no reference to a sender task or its handle table through this attribution. Previously queued messages keep their original sender across endpoint transfers and task exit. Each forward identifies the forwarding task. Bytes and transported handles, even a real set from an earlier receive, cannot change the authenticated sender.
+
+Read `task_id` and `entitlements` only after success. Use `sys_entitlement_get(sender.entitlements, index, info_offset)` to evaluate the current branches, or pass the handle to `sys_entitlement_create` for an ordinary launch. A grant revoked while the request waited is already invalid. A stored context also observes later changes. The ID is for attribution alone. Services must never infer authorization from an ID, the endpoint's history or missing context. Call `sys_handle_close(sender.entitlements)` after use, including for an empty set. The legacy `sys_channel_recv` discards this metadata and installs no extra handle.
+
+Invalid output windows fail before dequeue. Truncation or failure to install the sender handle consumes the message, releases its sender reference and closes any escrow, leaving no delivered handles. Ignore all output windows on error. After successful context installation, the existing cargo rules still apply. Only installed handles count as delivered. Check the exact expected count and close all delivered handles on a malformed request. An unread message releases both context and escrow when its receiving endpoint closes, even if the sending endpoint survives.
+
 ## Live branches
 
 `sys_entitlement_get(handle, index, offset)` writes one `abi_entitlement_info` and returns 1 for a live branch. Start at index 0. Return 0 ends enumeration. A negative result is an error. In either case discard any previous output at that offset. An explicit grant handle has at most one branch. The 1904-byte record fits in the second half of a one-page IPC buffer.

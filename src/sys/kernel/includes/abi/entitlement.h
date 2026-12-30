@@ -49,6 +49,13 @@ typedef struct abi_entitlement_info {
     abi_entitlement_source sources[ABI_ENTITLEMENT_MAX_SOURCES];
 } abi_entitlement_info;
 
+// CHANNEL_RECV_CONTEXT publishes this separately from untrusted bytes and cargo.
+// task_id is a boot-unique object identity. Close the READ-only set handle after use.
+typedef struct abi_sender_context {
+    uint64_t task_id;
+    uint64_t entitlements;
+} abi_sender_context;
+
 // ABI_SYS_ENTITLEMENT takes an operation and up to three operands. All offsets refer
 // to the current thread's IPC buffer. Unless stated otherwise, success returns zero.
 #define ABI_ENTITLEMENT_ADMIN_CREATE 0ull  // boot coordinator's TaskFactory (WRITE) -> admin

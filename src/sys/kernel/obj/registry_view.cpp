@@ -163,14 +163,16 @@ ktl::result<HandleId> RegistryView::connect(HandleTable& table, Channel& publish
     if (pair.is_err()) { return ktl::err(pair.unwrap_err()); }
     auto ends = pair.unwrap();
     ends.first->mark_pending_offer(publisher);
-    auto& escrow = sched::kernel_task()->handles();
+    auto kernel = sched::kernel_task();
+    if (!kernel) { return ktl::err(ktl::errc::oom); }
+    auto& escrow = kernel->handles();
     auto server  = escrow.insert(ktl::move(ends.second), Channel::DEFAULT_RIGHTS);
     if (server.is_err()) { return ktl::err(server.unwrap_err()); }
     static_assert(MessageBuffer::MAX_HANDLES >= 1);
     message.attach_handle(server.unwrap());
     auto client = table.insert(ktl::move(ends.first), Channel::DEFAULT_RIGHTS);
     if (client.is_err()) { return ktl::err(client.unwrap_err()); }
-    auto sent = publisher.enqueue(ktl::move(message), true);
+    auto sent = publisher.enqueue(ktl::move(message), *kernel, true);
     if (sent.is_err()) {
         (void)table.close(client.unwrap());
         auto error = sent.unwrap_err();

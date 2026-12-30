@@ -53,17 +53,18 @@ ktl::result<MessageBuffer> MessageBuffer::create(size_t length) {
 }
 
 // Close handles still escrowed when the message dies -- the "channel destroyed with handles in
-// flight" path, where the kernel closes them like any other handle. Runs after the channel state
-// lock is released (the state's reference drops in ~Channel's member destruction), so a close that
-// destroys another channel endpoint cannot deadlock here. Channel::write rejects handles to either
+// flight" path, where the kernel closes them like any other handle. Run after releasing the state
+// lock so close can destroy another channel endpoint. Channel::write rejects handles to either
 // endpoint of its own pair, preventing a queue -> endpoint -> queue ownership cycle.
 void MessageBuffer::release_handles() {
+    if (m_handle_count == 0) { return; }
     auto& escrow = kernel::sched::kernel_task()->handles();
     for (size_t i = 0; i < m_handle_count; i++) { (void)escrow.close(m_handles[i]); }
     m_handle_count = 0;
 }
 
 bool MessageBuffer::creates_channel_cycle(const Channel& channel) const {
+    if (m_handle_count == 0) { return false; }
     auto& escrow = kernel::sched::kernel_task()->handles();
     for (size_t i = 0; i < m_handle_count; i++) {
         auto handle = escrow.verify(m_handles[i], 0);
@@ -98,7 +99,6 @@ ktl::result<Channel::Pair> Channel::create() {
 }
 
 Channel::~Channel() {
-    bool drop_offers;
     {
         kernel::synchronization::lock_guard guard(m_state->lock);
         m_state->ends[m_side] = nullptr;
@@ -106,12 +106,14 @@ Channel::~Channel() {
             peer->signal_clear(SIGNAL_WRITABLE);
             peer->signal_set(SIGNAL_PEER_CLOSED);
         }
-        drop_offers = m_state->provider == id();
     }
-    // A dormant registration can retain the other end indefinitely. Nobody can access
-    // this queue after ends[m_side] is cleared, so close unaccepted servers outside the lock.
-    if (drop_offers) {
-        for (auto& slot : m_state->inbound[m_side].slots) { slot = MessageBuffer{}; }
+    // No reader remains and writers now see PEER_CLOSED. Drain only this unreachable
+    // direction, outside the pair lock because closing escrow can destroy other endpoints.
+    auto& unread = m_state->inbound[m_side];
+    while (unread.count) {
+        unread.slots[unread.head] = MessageBuffer{};
+        unread.head               = (unread.head + 1) % QUEUE_DEPTH;
+        --unread.count;
     }
 }
 
@@ -140,9 +142,23 @@ void Channel::mark_pending_offer(const Channel& publisher) {
     m_state->pending_provider.store(publisher.m_state->provider);
 }
 
-ktl::result<void> Channel::write(MessageBuffer message) { return enqueue(ktl::move(message), false); }
+ktl::result<void> Channel::write(MessageBuffer message) {
+    auto kernel = sched::kernel_task();
+    if (!kernel) { return ktl::err(ktl::errc::oom); }
+    return write(ktl::move(message), *kernel);
+}
 
-ktl::result<void> Channel::enqueue(MessageBuffer message, bool connection) {
+ktl::result<void> Channel::write(MessageBuffer message, const sched::Task& sender) {
+    return enqueue(ktl::move(message), sender, false);
+}
+
+ktl::result<void> Channel::enqueue(MessageBuffer message, const sched::Task& sender, bool connection) {
+    // Re-stamp even an in-kernel forward. A queued message must never pin the
+    // sender's handle table (which can itself own a channel to this queue).
+    if (!sender.entitlements()) { return ktl::err(ktl::errc::invalid_operation); }
+    message.m_sender_id = sender.id();
+    message.m_sender    = sender.entitlements();
+
     // Reject a return path into this pair or the queue holding its unaccepted server.
     // Dropping the message outside the state lock closes its escrow.
     if (message.creates_channel_cycle(*this)) { return ktl::err(ktl::errc::invalid_operation); }
