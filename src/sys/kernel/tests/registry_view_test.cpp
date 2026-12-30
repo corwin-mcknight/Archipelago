@@ -1,8 +1,8 @@
 #include <abi/message.h>
 #include <kernel/obj/event.h>
 #include <kernel/obj/registry_view.h>
+#include <kernel/testing/ipc_buffer.h>
 
-#include "ipc_buffer_fixture.h"
 #include "registry_fixture.h"
 
 using namespace kernel::obj;

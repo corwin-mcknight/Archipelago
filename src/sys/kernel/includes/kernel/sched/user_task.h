@@ -22,7 +22,8 @@ class TaskFactory;
 ktl::result<ktl::ref<Task>> start_prepared_user_task(const char* name, kernel::mm::vm_aspace* aspace, uintptr_t entry,
                                                      uintptr_t stack_pointer,
                                                      ktl::ref<kernel::obj::Channel>* parent_end_out = nullptr,
-                                                     ktl::ref<TaskFactory> factory                  = {});
+                                                     ktl::ref<TaskFactory> factory                  = {},
+                                                     ktl::ref<obj::EntitlementSet> set              = {});
 ktl::result<kernel::obj::HandleId> start_user_thread(ktl::ref<Task> task, uintptr_t entry, uintptr_t stack);
 
 // Reaper-only teardown after the task's final thread has been removed.

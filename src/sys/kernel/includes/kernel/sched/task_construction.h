@@ -2,6 +2,7 @@
 
 #include <kernel/mm/vm_aspace.h>
 #include <kernel/mm/vmo.h>
+#include <kernel/obj/entitlement.h>
 #include <kernel/obj/object.h>
 #include <kernel/obj/type_registry.h>
 
@@ -62,10 +63,19 @@ class TaskConstruction {
     // mapping to that backing, so RX can never alias a writable source mapping.
     ktl::result<void> map(mm::vmo& source, uint64_t offset, uintptr_t address, size_t size, mm::vm_prot_t prot);
     bool valid_start(uintptr_t entry, uintptr_t stack) const;
+    ktl::result<void> set_entitlements(ktl::ref<obj::EntitlementSet> set) {
+        if (!m_space || !set || m_entitlements) { return ktl::err(ktl::errc::invalid_operation); }
+        auto sealed = set->seal();
+        if (sealed.is_err()) { return ktl::err(sealed.unwrap_err()); }
+        m_entitlements = ktl::move(set);
+        return ktl::result<void>::ok();
+    }
+    const ktl::ref<obj::EntitlementSet>& entitlements() const { return m_entitlements; }
     mm::vm_aspace* release();
     const char* name() const { return m_name; }
 
    private:
+    ktl::ref<obj::EntitlementSet> m_entitlements;
     mm::vm_aspace* m_space     = nullptr;
     uint64_t m_bytes           = 0;
     char m_name[NAME_CAPACITY] = {};

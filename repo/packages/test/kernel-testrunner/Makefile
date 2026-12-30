@@ -67,6 +67,7 @@ SUPPORT_SRCS := $(KSRC)/core/std/stdlib.cpp $(KSRC)/obj/object.cpp $(KSRC)/obj/h
 	$(KSRC)/obj/registry_view.cpp $(KSRC)/syscalls/registry.cpp $(KSRC)/syscalls/channel.cpp \
 	$(KSRC)/task/sync/execution_context.cpp $(KSRC)/task/sync/lockdep.cpp \
 	$(KSRC)/task/sync/mutex.cpp $(ELFSRC)/parse.cpp $(ELFSRC)/manifest.cpp $(KSRC)/syscalls/handle.cpp $(KSRC)/syscalls/common.cpp $(KSRC)/task/ipc_range.cpp \
+	$(KSRC)/obj/entitlement.cpp $(KSRC)/syscalls/grant.cpp \
 	$(KSRC)/obj/port.cpp $(KSRC)/mm/slab_heap.cpp $(KSRC)/mm/object_arena.cpp \
 	$(INITRDSRC)/reader.cpp $(FILESSRC)/archive.cpp
 

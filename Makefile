@@ -90,6 +90,7 @@ host-tsan:
 	@$(PLUME) build $(TARGET_ARGS) test/kernel-tsan
 	@$(DEV) build/tools/kernel-tsan/tsan-atomic
 	@$(DEV) build/tools/kernel-tsan/tsan-log-ring
+	@$(DEV) build/tools/kernel-tsan/tsan-entitlement
 
 shell: install
 	@$(PLUME) run $(TARGET_ARGS) --no-display

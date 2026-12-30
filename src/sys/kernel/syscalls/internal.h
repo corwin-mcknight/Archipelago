@@ -42,6 +42,8 @@ uint64_t sys_port_wait(sched::Thread& self, uint64_t port_handle, uint64_t offse
 uint64_t sys_thread_start(sched::Thread& self, uint64_t factory, uint64_t entry, uint64_t stack);
 uint64_t sys_task_build_create(sched::Thread& self, uint64_t factory, uint64_t name_offset, uint64_t name_size);
 uint64_t sys_task_build_map(sched::Thread& self, uint64_t factory, uint64_t vmo, uint64_t descriptor_offset);
+uint64_t sys_entitlement(sched::Thread& self, uint64_t operation, uint64_t a, uint64_t b, uint64_t c);
+uint64_t sys_task_build_set(sched::Thread& self, uint64_t factory, uint64_t set_handle);
 uint64_t sys_task_build_start(sched::Thread& self, uint64_t factory, uint64_t entry, uint64_t stack,
                               uint64_t output_offset);
 uint64_t sys_task_build_abort(sched::Thread& self, uint64_t factory);

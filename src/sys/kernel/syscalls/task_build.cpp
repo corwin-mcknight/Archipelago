@@ -49,6 +49,17 @@ uint64_t sys_task_build_map(sched::Thread& self, uint64_t factory, uint64_t vmo_
     return mapped.is_ok() ? 0 : errc_of(mapped.unwrap_err());
 }
 
+uint64_t sys_task_build_set(sched::Thread& self, uint64_t factory, uint64_t set_handle) {
+    auto allowed = authority(self, factory);
+    if (allowed.is_err()) { return errc_of(allowed.unwrap_err()); }
+    auto construction = self.construction();
+    if (!construction) { return errc_of(ktl::errc::invalid_operation); }
+    auto set = self.owner()->handles().get<obj::EntitlementSet>(obj::unpack_handle(set_handle), obj::RIGHT_TRANSFER);
+    if (set.is_err()) { return errc_of(set.unwrap_err()); }
+    auto attached = construction->set_entitlements(set.unwrap());
+    return attached.is_ok() ? 0 : errc_of(attached.unwrap_err());
+}
+
 uint64_t sys_task_build_abort(sched::Thread& self, uint64_t factory) {
     auto allowed = authority(self, factory);
     if (allowed.is_err()) { return errc_of(allowed.unwrap_err()); }
@@ -70,8 +81,8 @@ uint64_t sys_task_build_start(sched::Thread& self, uint64_t factory, uint64_t en
     // can access it, and any subsequent start on this thread sees no pending construction.
     self.set_construction({});
     ktl::ref<Channel> parent;
-    auto created =
-        sched::start_prepared_user_task(construction->name(), construction->release(), entry, stack, &parent);
+    auto created = sched::start_prepared_user_task(construction->name(), construction->release(), entry, stack, &parent,
+                                                   {}, construction->entitlements());
     if (created.is_err()) { return errc_of(created.unwrap_err()); }
     auto task   = created.unwrap();
     auto& table = self.owner()->handles();

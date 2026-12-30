@@ -74,7 +74,7 @@ Hosted artifacts remain under `build/tools/`; reports and fuzz corpora remain un
 | **Hosted coverage** | Full hosted line coverage with **`COV_MIN=85`** |
 | **QEMU tests** | Boot images, freestanding tests and target indexing for x86_64/pc and riscv64/virt, plus the RISC-V U-Boot smoke test |
 | **JH7110 build and SD image** | Board-target compilation and image assembly |
-| **ThreadSanitizer and bounded fuzzing** | Both TSan harnesses and all four fuzz targets, with five seconds per target |
+| **ThreadSanitizer and bounded fuzzing** | Atomic, log-ring and grant TSan harnesses and all four fuzz targets, with five seconds per target |
 
 The JH7110 job validates compilation and packaging; **physical-board testing remains separate**. The Ubuntu coverage job enforces the 85% threshold and retains its measured coverage report with each run.
 

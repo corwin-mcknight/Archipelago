@@ -34,6 +34,8 @@ uint64_t dispatch(sched::Thread& self, uint64_t nr, uint64_t a0, uint64_t a1, ui
         case kernel::syscall::SYS_REGISTRY: return sys_registry(self, a0, a1);
         case ABI_SYS_TASK_BUILD_CREATE: return sys_task_build_create(self, a0, a1, a2);
         case ABI_SYS_TASK_BUILD_MAP: return sys_task_build_map(self, a0, a1, a2);
+        case ABI_SYS_ENTITLEMENT: return sys_entitlement(self, a0, a1, a2, a3);
+        case ABI_SYS_TASK_BUILD_SET: return sys_task_build_set(self, a0, a1);
         case ABI_SYS_TASK_BUILD_START: return sys_task_build_start(self, a0, a1, a2, a3);
         case ABI_SYS_TASK_BUILD_ABORT: return sys_task_build_abort(self, a0);
         case kernel::syscall::SYS_VMO_CREATE: return sys_vmo_create(self, a0);

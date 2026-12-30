@@ -60,13 +60,14 @@ bool escrow_into(kernel::obj::MessageBuffer& message, ktl::ref<kernel::obj::Obje
 ktl::result<ktl::ref<Task>> start_prepared_user_task(const char* name, kernel::mm::vm_aspace* aspace, uintptr_t entry,
                                                      uintptr_t stack_pointer,
                                                      ktl::ref<kernel::obj::Channel>* parent_end_out,
-                                                     ktl::ref<TaskFactory> factory) {
+                                                     ktl::ref<TaskFactory> factory, ktl::ref<obj::EntitlementSet> set) {
     using namespace kernel::obj;
-    auto task = ktl::make_ref<Task>();
-    if (!task) {
+    auto task = ktl::make_ref<Task>(ktl::move(set));
+    if (!task || !task->entitlements()) {
         delete aspace;
         return ktl::err(ktl::errc::oom);
     }
+    if (factory) { task->set_boot_factory(factory->id()); }
     task->set_owned_name(name);
     task->set_aspace(aspace);
     auto fail = [&](ktl::errc error) -> ktl::result<ktl::ref<Task>> {
