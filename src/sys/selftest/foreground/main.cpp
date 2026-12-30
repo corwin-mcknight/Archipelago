@@ -34,6 +34,11 @@ extern "C" int app_main(const startup* packet) {
     if (!environment(packet)) { return 2; }
     const auto* mode = startup_argument(packet, 0);
     if (same(mode, "fault")) { __builtin_trap(); }
+    if (same(mode, "race")) { return streams::error("exiting\n") ? 0 : 3; }
+    if (same(mode, "spin")) {
+        if (!streams::error("spinning\n")) { return 3; }
+        for (;;) { __asm__ volatile(""); }
+    }
     if (same(mode, "wait")) {
         if (!streams::error("ready\n")) { return 3; }
         return streams::read_char() == 'x' && streams::print("finished\n") ? 37 : 4;

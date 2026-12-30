@@ -387,7 +387,7 @@ KTEST_CASE(userspace_shell_native_startup) {
     KTEST_REQUIRE_TRUE(shell);
     ktl::vector<HandleInfo> handles;
     KTEST_REQUIRE_TRUE(shell->handles().snapshot(handles));
-    size_t views = 0, directories = 0, inputs = 0, outputs = 0;
+    size_t views = 0, directories = 0, inputs = 0, outputs = 0, controls = 0;
     for (const auto& handle : handles) {
         if (handle.type_id == ABI_TYPE_REGISTRY_VIEW) {
             ++views;
@@ -395,11 +395,12 @@ KTEST_CASE(userspace_shell_native_startup) {
         } else if (handle.type_id == ABI_TYPE_CHANNEL) {
             ++directories;
         } else if (handle.type_id == ABI_TYPE_SOCKET) {
+            if (handle.rights == (RIGHT_WAIT | RIGHT_READ | RIGHT_WRITE)) { ++controls; }
             if (handle.rights == (RIGHT_WAIT | RIGHT_DUPLICATE | RIGHT_READ)) { ++inputs; }
             if (handle.rights == (RIGHT_WAIT | RIGHT_DUPLICATE | RIGHT_WRITE)) { ++outputs; }
         }
     }
-    KTEST_EXPECT_ALL(views == 1, directories == 1, inputs == 1, outputs == 2);
+    KTEST_EXPECT_ALL(views == 1, directories == 1, inputs == 1, outputs == 2, controls == 1);
     streams.input.reset();
     for (int i = 0; i < 2000 && shell->state() != task_state::TERMINATED; ++i) { sleep_ticks(1); }
     KTEST_EXPECT_TRUE(shell->state() == task_state::TERMINATED);
@@ -435,6 +436,94 @@ KTEST_CASE(userspace_shell_interactive) {
         for (size_t i = 0; i < text.size() && !found; ++i) { found = text.substr(i).starts_with(needle); }
         KTEST_EXPECT_TRUE(found);
     }
+    KTEST_EXPECT_TRUE(task_kill(coordinator).is_ok());
+}
+
+// Route typed bytes through the same control state as the UART relay. Only
+// the foreground task receives the interrupt, and ordinary input stays queued.
+KTEST_CASE(userspace_shell_interrupt) {
+    using kernel::obj::Socket;
+    ConsoleStreams streams;
+    KTEST_UNWRAP(coordinator, launch_coordinator(&streams));
+    KTEST_REQUIRE_TRUE(streams.control);
+    auto type = [&](const char* line) {
+        for (; *line; ++line) {
+            if (!streams.route_input(*line)) { return false; }
+        }
+        return true;
+    };
+    auto marker = [&](ktl::string_view expected) {
+        for (int i = 0; i < 2000 && !(streams.error->signals() & Socket::SIGNAL_READABLE); ++i) { sleep_ticks(1); }
+        char data[32];
+        auto result = streams.error->read(data, sizeof(data));
+        return result.is_ok() && ktl::string_view(data, result.unwrap()) == expected;
+    };
+    // Ctrl-C at the editor clears a partial line. It must not stop the next child.
+    KTEST_REQUIRE_TRUE(type("bad\003/boot/tests/foreground spin\r"));
+    KTEST_REQUIRE_TRUE(marker("spinning\n"));
+    auto child = find_task_named("app:foreground");
+    auto echo  = find_task_named("echo");
+    KTEST_REQUIRE_TRUE(child && echo);
+    streams.refresh_foreground();
+    const auto old = streams.foreground;
+    KTEST_REQUIRE_TRUE(old);
+    KTEST_REQUIRE_TRUE(type("pwd\r/boot/tests/foreground wait\r"));
+    KTEST_REQUIRE_TRUE(streams.route_input(3));
+    KTEST_REQUIRE_TRUE(marker("ready\n"));
+    KTEST_EXPECT_TRUE(child->state() == task_state::TERMINATED);
+    KTEST_EXPECT_EQUAL(child->exit_code() >> 32, ABI_TASK_EXIT_KILLED);
+    KTEST_EXPECT_TRUE(echo->state() == task_state::RUNNING);
+    streams.refresh_foreground();
+    KTEST_REQUIRE_TRUE(streams.foreground && streams.foreground != old);
+    // A second notification from the old launch arrives while the new child waits.
+    KTEST_UNWRAP(sent, streams.control->write(&old, sizeof(old)));
+    KTEST_REQUIRE_EQUAL(sent, sizeof(old));
+    KTEST_REQUIRE_TRUE(type("xpwd\r"));
+    streams.input.reset();
+    for (int i = 0; i < 3000 && !(streams.output->signals() & Socket::SIGNAL_PEER_CLOSED); ++i) { sleep_ticks(1); }
+    KTEST_REQUIRE_TRUE(streams.output->signals() & Socket::SIGNAL_PEER_CLOSED);
+    char output[1024];
+    KTEST_UNWRAP(size, streams.output->read(output, sizeof(output)));
+    constexpr char expected[] =
+        "^C\narchipelago> /boot/tests/foreground spin\nshell: program stopped\n"
+        "archipelago> pwd\n/\narchipelago> /boot/tests/foreground wait\nfinished\n"
+        "shell: program exited 37\narchipelago> pwd\n/\narchipelago> \n";
+    KTEST_EXPECT_TRUE(size >= sizeof(expected) - 1 &&
+                      ktl::string_view(output, size).substr(size - (sizeof(expected) - 1)) == expected);
+    KTEST_EXPECT_TRUE(echo->state() == task_state::RUNNING);
+    KTEST_EXPECT_TRUE(task_kill(coordinator).is_ok());
+}
+
+// The app reports its last operation immediately before returning. Either
+// side can win the race, but the next foreground command must always finish.
+KTEST_CASE(userspace_shell_interrupt_exit_race) {
+    using kernel::obj::Socket;
+    ConsoleStreams streams;
+    KTEST_UNWRAP(coordinator, launch_coordinator(&streams));
+    constexpr size_t attempts = 6;
+    constexpr char command[]  = "/boot/tests/foreground race\r";
+    for (size_t n = 0; n < attempts; ++n) {
+        KTEST_UNWRAP(written, streams.input->write(command, sizeof(command) - 1));
+        KTEST_REQUIRE_EQUAL(written, sizeof(command) - 1);
+        for (int i = 0; i < 2000 && !(streams.error->signals() & Socket::SIGNAL_READABLE); ++i) { sleep_ticks(1); }
+        char bytes[16];
+        KTEST_UNWRAP(read, streams.error->read(bytes, sizeof(bytes)));
+        KTEST_REQUIRE_TRUE(ktl::string_view(bytes, read) == "exiting\n");
+        KTEST_REQUIRE_TRUE(streams.route_input(3));
+        KTEST_UNWRAP(next, streams.input->write("pwd\r", 4));
+        KTEST_REQUIRE_EQUAL(next, 4u);
+    }
+    streams.input.reset();
+    for (int i = 0; i < 2000 && !(streams.output->signals() & Socket::SIGNAL_PEER_CLOSED); ++i) { sleep_ticks(1); }
+    KTEST_REQUIRE_TRUE(streams.output->signals() & Socket::SIGNAL_PEER_CLOSED);
+    char bytes[1024];
+    KTEST_UNWRAP(size, streams.output->read(bytes, sizeof(bytes)));
+    ktl::string_view output(bytes, size);
+    size_t completed = 0;
+    for (size_t i = 0; i < size; ++i) {
+        if (output.substr(i).starts_with("archipelago> pwd\n/\n")) { ++completed; }
+    }
+    KTEST_EXPECT_EQUAL(completed, attempts);
     KTEST_EXPECT_TRUE(task_kill(coordinator).is_ok());
 }
 
@@ -520,7 +609,7 @@ KTEST_CASE(userspace_shell_repeated_launch) {
     streams.input.reset();
     for (int i = 0; i < 6000 && !(streams.output->signals() & Socket::SIGNAL_PEER_CLOSED); ++i) { sleep_ticks(1); }
     KTEST_REQUIRE_TRUE(streams.output->signals() & Socket::SIGNAL_PEER_CLOSED);
-    char output[2048];
+    char output[1536];
     KTEST_UNWRAP(size, streams.output->read(output, sizeof(output)));
     ktl::string_view text(output, size);
     size_t completed = 0;
@@ -749,6 +838,45 @@ KTEST_CASE(boot_module_endowment) {
     KTEST_EXPECT_TRUE(ends.second->read(Channel::MAX_MESSAGE_BYTES, MessageBuffer::MAX_HANDLES).is_err());
     task->set_mailbox({});
     KTEST_EXPECT_TRUE(endow_initrd(task).is_err());
+}
+
+KTEST_CASE(boot_terminal_endowment) {
+    using namespace kernel::obj;
+    auto task = ktl::make_ref<Task>();
+    KTEST_REQUIRE_TRUE(task);
+    KTEST_UNWRAP(ends, Channel::create());
+    task->set_mailbox(ends.first);
+    ConsoleStreams streams;
+    KTEST_REQUIRE_TRUE(endow_initrd(task, &streams).is_ok());
+    KTEST_UNWRAP(archive, ends.second->read(Channel::MAX_MESSAGE_BYTES, MessageBuffer::MAX_HANDLES));
+    KTEST_REQUIRE_EQUAL(archive.handle_count(), 4u);
+    KTEST_UNWRAP(frame, ends.second->read(sizeof(abi_message_header), 1));
+    KTEST_REQUIRE_EQUAL(frame.size(), sizeof(abi_message_header));
+    abi_message_header header;
+    __builtin_memcpy(&header, frame.data(), sizeof(header));
+    KTEST_EXPECT_ALL(header.opcode == ABI_COORD_OP_TERMINAL, header.status == 0, header.txid == 0);
+    HandleId handles[MessageBuffer::MAX_HANDLES];
+    KTEST_REQUIRE_EQUAL(frame.detach_handles(handles), 1u);
+    KTEST_UNWRAP(control, kernel_task()->handles().take(handles[0]));
+    KTEST_REQUIRE_TRUE(control.object->type_id() == Socket::TYPE_ID);
+    KTEST_EXPECT_EQUAL(control.rights, RIGHT_READ | RIGHT_WRITE | RIGHT_WAIT);
+    auto endpoint = ktl::static_ref_cast<Socket>(control.object);
+    // Even with no stdin capacity, the next Ctrl-C uses the control socket.
+    char chunk[128]{};
+    for (size_t i = 0; i < Socket::BUFFER_BYTES; i += sizeof(chunk)) {
+        KTEST_UNWRAP(size, streams.input->write(chunk, sizeof(chunk)));
+        KTEST_REQUIRE_EQUAL(size, sizeof(chunk));
+    }
+    const uint64_t generation = 91;
+    KTEST_UNWRAP(sent, endpoint->write(&generation, sizeof(generation)));
+    KTEST_REQUIRE_EQUAL(sent, sizeof(generation));
+    KTEST_EXPECT_FALSE(streams.route_input('z'));
+    KTEST_REQUIRE_TRUE(streams.route_input(3));
+    uint64_t received;
+    KTEST_UNWRAP(read, endpoint->read(&received, sizeof(received)));
+    KTEST_EXPECT_EQUAL(read, sizeof(received));
+    KTEST_EXPECT_EQUAL(received, generation);
+    task->set_mailbox({});
 }
 
 // SYS_OBJECT_WAIT through the real dispatch path from kernel context, on a channel pair in task

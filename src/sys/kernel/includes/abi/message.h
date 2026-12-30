@@ -45,6 +45,10 @@ static_assert(offsetof(abi_message_header, txid) == 8, "txid is the envelope's s
 // archive format and bootstrap paths belong entirely to userspace. An attended
 // launch also carries the three terminal sockets after the archive, in STDIO order.
 //
+// TERMINAL (kernel -> init, unsolicited): immediately follows an attended INITRD.
+// One READ|WRITE|WAIT socket, no payload. The shell sends native uint64_t generations,
+// zero while editing. The relay echoes the current nonzero generation on Ctrl-C.
+//
 // REGISTER (task -> coordinator): claim a service name; the payload is the name. No handle -- a
 // name is a claim, not an endpoint. The reply carries no payload. A registration lives exactly as
 // long as the claimant: the coordinator drops a task's names when its mailbox hangs up.
@@ -77,6 +81,7 @@ static_assert(offsetof(abi_message_header, txid) == 8, "txid is the envelope's s
 #define ABI_COORD_OP_READY 8u
 // QUERY takes a local manifest alias. The reply carries only status, never a handle.
 #define ABI_COORD_OP_QUERY 9u
+#define ABI_COORD_OP_TERMINAL 10u
 
 // The bound on coordinator names, shared so every program sizes its buffers from one place.
 #define ABI_COORD_NAME_MAX 31u
@@ -100,6 +105,7 @@ constexpr uint32_t COORD_OP_INITRD     = ABI_COORD_OP_INITRD;
 constexpr uint32_t COORD_OP_LAUNCH     = ABI_COORD_OP_LAUNCH;
 constexpr uint32_t COORD_OP_QUERY      = ABI_COORD_OP_QUERY;
 constexpr uint32_t COORD_OP_STDIO      = ABI_COORD_OP_STDIO;
+constexpr uint32_t COORD_OP_TERMINAL   = ABI_COORD_OP_TERMINAL;
 
 }  // namespace abi::message
 #endif

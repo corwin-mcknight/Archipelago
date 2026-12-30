@@ -30,16 +30,26 @@ bool drain(ktl::ref<kernel::obj::Socket>& stream) {
 void relay(kernel::sched::ConsoleStreams& streams) {
     using kernel::obj::Socket;
     // This runs on the kernel shell thread itself, so there is only one
-    // UART reader. Its sole writer owns all free space in stdin.
+    // UART reader. Hold one byte if stdin fills during a foreground program,
+    // so a Ctrl-C at the head of the UART can still use the control socket.
+    int pending = -1;
     while (streams.output || streams.error) {
+        streams.refresh_foreground();
         const bool diagnostic = drain(streams.error);
         const bool output     = drain(streams.output);
         if (!streams.output && !streams.error) { break; }
-        for (size_t i = 0; i < 64 && (streams.input->signals() & Socket::SIGNAL_WRITABLE); ++i) {
-            const int next = kernel::g_console.try_read_char();
-            if (next < 0) { break; }
-            const char c = static_cast<char>(next);
-            if (streams.input->write(&c, 1).is_err()) { break; }
+        for (size_t i = 0; i < 64; ++i) {
+            const auto state = streams.input->signals();
+            if (state & Socket::SIGNAL_PEER_CLOSED) { break; }
+            if (!(state & Socket::SIGNAL_WRITABLE) && (pending >= 0 || !streams.foreground)) { break; }
+            if (pending < 0) { pending = kernel::g_console.try_read_char(); }
+            if (pending < 0) { break; }
+            if (!streams.route_input(static_cast<char>(pending))) {
+                // A saturated interrupt queue must never spill a Ctrl-C into the next command.
+                if (pending == 3 && streams.foreground) { pending = -1; }
+                break;
+            }
+            pending = -1;
         }
         if (!diagnostic && !output) { kernel::sched::sleep_ticks(1); }
     }
