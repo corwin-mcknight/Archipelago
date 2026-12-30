@@ -5,18 +5,27 @@
 #include <startup.h>
 #include <sys.h>
 
-// Opt-in startup for programs that receive a STDIO message after their self handles.
-// Bootstrap servers have distinct mailbox protocols and do not consume this message.
-namespace streams {
-constexpr uint64_t NONE = UINT64_MAX;
-inline uint64_t input = NONE, output = NONE, diagnostic = NONE;
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-inline void use(const startup* packet) {
-    input      = startup_handle(packet, packet->record.input);
-    output     = startup_handle(packet, packet->record.output);
-    diagnostic = startup_handle(packet, packet->record.diagnostic);
+// Borrow the validated handles for the lifetime of the startup record.
+extern uint64_t stream_input, stream_output, stream_diagnostic;
+void stream_use(const startup* packet);
+int stream_write(uint64_t handle, const char* bytes, size_t length);
+int stream_read_char(void);
+
+#ifdef __cplusplus
 }
 
+namespace streams {
+constexpr uint64_t NONE     = STARTUP_NONE;
+inline uint64_t& input      = stream_input;
+inline uint64_t& output     = stream_output;
+inline uint64_t& diagnostic = stream_diagnostic;
+
+// The bootstrap shell receives a separate STDIO message. Ordinary applications
+// already have their streams by the time the CRT enters app_main.
 inline bool bootstrap() {
     constexpr size_t at   = sizeof(abi_message_header);
     constexpr auto parent = ABI_BOOTSTRAP_HANDLE;
@@ -80,44 +89,9 @@ inline bool share(startup& packet, uint64_t in = input, uint64_t out = output, u
 
 inline bool interactive() { return input != NONE; }
 
-inline int read_char() {
-    if (!interactive()) { return -1; }
-    const auto signals = sys_object_wait(input, ABI_SOCKET_SIGNAL_READABLE | ABI_SOCKET_SIGNAL_PEER_CLOSED, 0);
-    if (sys_is_error(signals) || !(signals & ABI_SOCKET_SIGNAL_READABLE)) { return -1; }
-    const size_t at = sys_ipc_size() - 1;
-    if (sys_socket_read(input, at, 1) != 1) { return -1; }
-    return static_cast<unsigned char>(sys_ipc_base()[at]);
-}
-
-inline bool send_bytes(uint64_t handle, size_t at, size_t length) {
-    if (handle == NONE) { return sys_write(at, length) == length; }
-    while (length) {
-        const auto ready = sys_object_wait(handle, ABI_SOCKET_SIGNAL_WRITABLE | ABI_SOCKET_SIGNAL_PEER_CLOSED, 0);
-        if (sys_is_error(ready) || (ready & ABI_SOCKET_SIGNAL_PEER_CLOSED)) { return false; }
-        const auto sent = sys_socket_write(handle, at, length);
-        if (!sent || sys_is_error(sent)) { return false; }
-        at += sent;
-        length -= sent;
-    }
-    return true;
-}
-
-// A directory page may still be live in the IPC buffer while a name is printed.
+inline int read_char() { return stream_read_char(); }
 inline bool write(const char* bytes, size_t length, uint64_t handle = output) {
-    const auto offset = reinterpret_cast<uintptr_t>(bytes) - reinterpret_cast<uintptr_t>(sys_ipc_base());
-    if (offset < sys_ipc_size()) { return length <= sys_ipc_size() - offset && send_bytes(handle, offset, length); }
-    char saved[256];
-    while (length) {
-        const size_t n = length < sizeof(saved) ? length : sizeof(saved);
-        sys_copy_in(saved, 0, n);
-        sys_copy_out(0, bytes, n);
-        const bool ok = send_bytes(handle, 0, n);
-        sys_copy_out(0, saved, n);
-        if (!ok) { return false; }
-        bytes += n;
-        length -= n;
-    }
-    return true;
+    return stream_write(handle, bytes, length) != 0;
 }
 
 inline bool print(const char* text, uint64_t handle = output) {
@@ -127,3 +101,4 @@ inline bool print(const char* text, uint64_t handle = output) {
 }
 inline bool error(const char* text) { return print(text, diagnostic); }
 }  // namespace streams
+#endif

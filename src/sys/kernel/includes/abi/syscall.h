@@ -101,6 +101,7 @@
 // Error returns a user program must branch on, as signed values of the negative band described at
 // SYS_HANDLE_CLOSE. The full band is still kernel-internal; codes are installed here one by one
 // as programs first need them, and the kernel static_asserts each against its internal value.
+#define ABI_ERR_CAPACITY_EXHAUSTED (-10ll)
 #define ABI_ERR_TRUNCATED (-12ll)   /* recv: the front message exceeded a capacity and was discarded */
 #define ABI_ERR_WOULD_BLOCK (-13ll) /* nothing to take right now; wait on READABLE and retry */
 #define ABI_ERR_PEER_CLOSED (-14ll) /* the opposite endpoint is gone and nothing is left to take */

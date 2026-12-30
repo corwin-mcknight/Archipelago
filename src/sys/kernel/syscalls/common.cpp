@@ -5,6 +5,7 @@
 
 namespace kernel::syscalls {
 
+static_assert(static_cast<int64_t>(ktl::errc::capacity_exhausted) == ABI_ERR_CAPACITY_EXHAUSTED);
 static_assert(static_cast<int64_t>(ktl::errc::truncated) == abi::syscall::ERR_TRUNCATED);
 static_assert(static_cast<int64_t>(ktl::errc::would_block) == abi::syscall::ERR_WOULD_BLOCK);
 static_assert(static_cast<int64_t>(ktl::errc::peer_closed) == abi::syscall::ERR_PEER_CLOSED);

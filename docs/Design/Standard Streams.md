@@ -13,7 +13,7 @@ The kernel command **`shell`** creates three socket pairs and includes the child
 
 Init moves the three ends into one **STDIO** message on the shell’s bootstrap channel. The shell startup wrapper consumes its self handles and then this message before running the command loop. The runtime checks the handle rights in order. Each shell endpoint has Duplicate and Wait. Input also has Read. Output and error each have Write. Two handles omit input. An explicit empty message selects batch mode and debug output. Bootstrap servers keep their own mailbox protocols.
 
-The runtime waits for readiness and handles short writes. The shell keeps command feedback on the same stream as echo and prompts to preserve ordering. Startup failures use the error stream.
+The [C runtime](../../src/lib/crt/streams.c) binds `stream_input`, `stream_output` and `stream_diagnostic` from the validated startup record before calling `app_main`. `stream_read_char()` returns an unsigned byte or −1 at end of input. `stream_write(handle, data, length)` waits for space, retries a short write or a lost readiness race, and returns zero on failure. Peer closure never redirects output to a different stream. Only an intentionally absent output uses the bootstrap debug writer. The C++ `streams::print` and `streams::error` helpers use those same handles. The shell keeps command feedback on the same stream as echo and prompts to preserve ordering. Startup failures use the error stream.
 
 ## Foreground execution
 

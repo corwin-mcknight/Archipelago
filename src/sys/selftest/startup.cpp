@@ -120,9 +120,67 @@ bool share_and_resume() {
            (sys_object_wait(input.receive, 0, 0) & ABI_SOCKET_SIGNAL_PEER_CLOSED) &&
            (sys_object_wait(error.receive, 0, 0) & ABI_SOCKET_SIGNAL_PEER_CLOSED);
 }
+// The consumer waits for a full ring, so the producer has to split one write and
+// block before the consumer makes space. Only the producer uses the CRT's IPC window.
+uint64_t drain_end, write_end;
+uint32_t drained;
+extern "C" [[noreturn]] void stream_consumer(uintptr_t ipc, size_t size) {
+    for (unsigned i = 0; i < 2000 && (sys_object_wait(write_end, 0, 0) & ABI_SOCKET_SIGNAL_WRITABLE); ++i) {
+        sys_sleep(1);
+    }
+    auto n     = sys_socket_read(drain_end, 0, size);
+    auto* data = reinterpret_cast<const char*>(ipc);
+    if (n == 4096 && data[4093] == 'a' && data[4094] == 'b' && data[4095] == 'c') {
+        __atomic_store_n(&drained, 1u, __ATOMIC_RELEASE);
+    }
+    sys_thread_exit();
+}
+#if defined(__x86_64__)
+__attribute__((naked, noreturn)) void drain_entry() { __asm__ volatile("call stream_consumer\n\tud2"); }
+#else
+#define drain_entry stream_consumer
+#endif
+
+bool program_streams(uint64_t factory) {
+    Pair output, error;
+    if (!output.open(true) || !error.open(true)) { return false; }
+    startup app;
+    startup_init(&app);
+    if (!streams::share(app, streams::NONE, output.send, error.send)) { return false; }
+    stream_use(&app);
+    drain_end = output.receive;
+    write_end = output.send;
+    bool ok   = streams::read_char() == -1 && streams::error("err") && sys_socket_read(error.receive, 0, 3) == 3 &&
+                sys_ipc_base()[0] == 'e' &&
+                static_cast<int64_t>(sys_socket_read(output.receive, 0, 1)) == ABI_ERR_WOULD_BLOCK;
+    constexpr uint64_t size = 4 * ABI_VM_PAGE_SIZE;
+    auto backing            = sys_vmo_create(size);
+    if (sys_is_error(backing)) { return false; }
+    auto stack = sys_vmo_map(backing, 0, 0, size, ABI_VM_PROT_READ | ABI_VM_PROT_WRITE);
+    sys_handle_close(backing);
+    if (sys_is_error(stack)) { return false; }
+    ok          = ok && sys_socket_write(output.send, 0, 4093) == 4093;
+    auto worker = sys_thread_start(factory, reinterpret_cast<uintptr_t>(drain_entry), stack + size);
+    if (sys_is_error(worker)) {
+        sys_vmo_unmap(stack);
+        return false;
+    }
+    ok = ok && streams::print("abcdef") && sys_ipc_base()[0] == 'e';
+    if (sys_is_error(sys_object_wait(worker, ABI_THREAD_SIGNAL_TERMINATED, 0))) { return false; }
+    sys_handle_close(worker);
+    sys_vmo_unmap(stack);
+    ok = ok && __atomic_load_n(&drained, __ATOMIC_ACQUIRE) == 1 && sys_socket_read(output.receive, 0, 3) == 3 &&
+         sys_ipc_base()[0] == 'd' && sys_ipc_base()[1] == 'e' && sys_ipc_base()[2] == 'f';
+    sys_handle_close(error.receive);
+    error.receive = STARTUP_NONE;
+    ok = ok && !streams::error("closed") && streams::print("ok") && sys_socket_read(output.receive, 0, 2) == 2;
+    startup_close(&app);
+    stream_use(&app);
+    return ok;
+}
 }  // namespace
 
-bool startup_selftest() {
-    return share_and_resume() && deliver(Mode::Complete) && deliver(Mode::Missing) && deliver(Mode::Reordered) &&
-           deliver(Mode::ExcessRights);
+bool startup_selftest(uint64_t factory) {
+    return program_streams(factory) && share_and_resume() && deliver(Mode::Complete) && deliver(Mode::Missing) &&
+           deliver(Mode::Reordered) && deliver(Mode::ExcessRights);
 }

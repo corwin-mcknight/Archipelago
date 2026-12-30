@@ -1,5 +1,6 @@
 #include <abi/syscall.h>
 #include <startup.h>
+#include <streams.h>
 #include <sys.h>
 
 // This archive member supplies main only when the program implements app_main instead.
@@ -16,5 +17,6 @@ int main(void) {
         startup_close(&args);
         return 1;
     }
+    stream_use(&args);
     return app_main(&args);
 }
