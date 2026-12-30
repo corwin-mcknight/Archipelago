@@ -438,6 +438,36 @@ KTEST_CASE(userspace_shell_interactive) {
     KTEST_EXPECT_TRUE(task_kill(coordinator).is_ok());
 }
 
+KTEST_CASE(userspace_shell_directory) {
+    using kernel::obj::Socket;
+    ConsoleStreams streams;
+    KTEST_UNWRAP(coordinator, launch_coordinator(&streams));
+    constexpr char commands[] =
+        "cd /boot/data\rpwd\rls\rcat file_service.txt\rcd ..\rcd hello.txt\rcd missing\rpwd\r"
+        "cd ./bin//\r/boot/bin/pwd\r./pwd\rcd ../../..\rwrite note first\rcd note\rwrite child second\r"
+        "append child third\rcat child\rcd\rcat note/child\rexit\r";
+    KTEST_UNWRAP(sent, streams.input->write(commands, sizeof(commands) - 1));
+    KTEST_REQUIRE_EQUAL(sent, sizeof(commands) - 1);
+    streams.input.reset();
+    for (int i = 0; i < 3000 && !(streams.output->signals() & Socket::SIGNAL_PEER_CLOSED); ++i) { sleep_ticks(1); }
+    KTEST_REQUIRE_TRUE(streams.output->signals() & Socket::SIGNAL_PEER_CLOSED);
+    char output[1024];
+    KTEST_UNWRAP(size, streams.output->read(output, sizeof(output)));
+    ktl::string_view text(output, size);
+    constexpr char expected[] =
+        "archipelago> cd /boot/data\narchipelago> pwd\n/boot/data\n"
+        "archipelago> ls\nfile_service.txt\narchipelago> cat file_service.txt\nArchipelago file service\n"
+        "archipelago> cd ..\narchipelago> cd hello.txt\nshell: wrong file type\n"
+        "archipelago> cd missing\nshell: not found\narchipelago> pwd\n/boot\n"
+        "archipelago> cd ./bin//\narchipelago> /boot/bin/pwd\n/boot/bin\narchipelago> ./pwd\n/boot/bin\n"
+        "archipelago> cd ../../..\narchipelago> write note first\narchipelago> cd note\n"
+        "archipelago> write child second\narchipelago> append child third\narchipelago> cat child\nsecond\nthird\n"
+        "archipelago> cd\narchipelago> cat note/child\nsecond\nthird\narchipelago> exit\n";
+    KTEST_EXPECT_TRUE(text.size() >= sizeof(expected) - 1 &&
+                      text.substr(text.size() - (sizeof(expected) - 1)) == expected);
+    KTEST_EXPECT_TRUE(task_kill(coordinator).is_ok());
+}
+
 // Check prompt recovery and stream routing after application and launch failures.
 KTEST_CASE(userspace_shell_foreground) {
     using kernel::obj::Socket;
@@ -580,6 +610,7 @@ KTEST_CASE(userspace_shell_batch) {
                                              "shell.elf",
                                              "shell: not found",
                                              "/",
+                                             "/boot/data",
                                              "Archipelago file service",
                                              "shell: batch complete"};
     constexpr size_t count                = sizeof(expected) / sizeof(expected[0]);
