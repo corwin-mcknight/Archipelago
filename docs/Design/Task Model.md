@@ -58,9 +58,7 @@ Executable-format parsing belongs entirely to userspace. A loader worker uses it
 Aborting construction or exiting its owning worker releases the unfinished address space. Successful start consumes construction and gives the child an independent lifetime. Applications receive no TaskFactory capability by default. See [[Executable Loading]] for the boot contract, authority, W^X, and failure rules.
 
 ### Service Discovery
-The kernel provides no service naming.
-A task reaches a named service through the [[Service Coordination|coordinator]] over the bootstrap channel it was born holding.
-The security boundary is at access, not knowledge: the coordinator decides who connects to what, and the rights on the handed-over channel end determine what operations are permitted.
+Today init brokers [named connections](Service%20Coordination.md#names-and-connections) over bootstrap channels under an open policy. The accepted [Capability Registry](Capability%20Registry.md) design moves discovery to kernel-managed views. Services check object rights and [sender entitlements](Entitlements.md) for individual operations.
 
 ### Termination
 
@@ -70,9 +68,19 @@ Task kill requires a task handle with WRITE rights. A successful kill closes thr
 
 The reaper waits for dead threads to switch off their cores before reclaiming their resources. After the final thread is reaped, it clears the task's handles and address space, removes the task from the registry, and closes the kernel's owner handle. It then publishes `TERMINATED`, which can be waited on directly or bound to a [[IPC Primitives#Ports|port]]. A task handle with READ rights can then retrieve the recorded exit cause and status. See [Tasks](../Kernel/Tasks.md#teardown) for the cleanup order.
 
+## Application lifetime
+
+**Accepted design.** The [executor](Application%20Execution.md) returns a task handle with observation and termination authority. A launcher can transfer or restrict it. Closing the last external handle relinquishes access. Exit, kill and fatal faults are distinct from handle closure. A future lifetime group would require a separate dependency. The kernel maintains the inventory. Init retains handles to supervised services, and ordinary programs need no permanent userspace owner.
+
+A task identifier by itself grants no access. Introspection, enumeration, lifecycle observation and lookup of handles require suitable task registry authority. The [Capability Registry](Capability%20Registry.md) can expose those interfaces under the same naming convention as userspace services.
+
+Returning from `main`, including `return 0;`, or invoking `sys_exit(n)` requests **task-wide termination**. Stop remaining threads, close further thread creation and preserve the voluntary result when exit wins. Other tasks launched by this application continue independently. `sys_thread_exit` ends only the calling thread. The current last-thread teardown and publication of `TERMINATED` remain the completion boundary.
+
+A holder with `WAIT` can observe termination. A holder with `READ` can repeatedly obtain a structured result distinguishing voluntary exit and its status, external termination and a fatal fault. Reading is non-consuming. An ordinary exit code cannot masquerade as a fault. `WRITE` allows termination. The current packed cause and status are described in [Tasks](../Kernel/Tasks.md#teardown). Extended crash data is outside the basic result.
+
 ## Planned extensions
 
-General region delegation would let a task grant a capability to map into a specific interval of its address space. The planned [[Object Model#Type Registration|type registry]] and [[Object Transaction Programs|OTP system]] would route typed object operations. Service discovery continues to use the coordinator protocol.
+General region delegation would let a task grant access to a specific interval of its address space. The planned [[Object Model#Type Registration|type registry]] and [[Object Transaction Programs|OTP system]] would route typed object operations. Discovery moves to explicit RegistryViews.
 
 ## Relationship to Other Subsystems
 - [[Handle Table]] -- each task owns one; the kernel's table stages transfers

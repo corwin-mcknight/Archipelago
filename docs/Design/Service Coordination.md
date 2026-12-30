@@ -1,29 +1,44 @@
 # Service Coordination
 
-> [!info] Partial Implementation
-> The coordinator (`sys/init`), initrd bootstrap, the task-construction syscalls and ELF loader service, the message envelope, and the register/connect/CONNECTION protocol are implemented, with open logged policy. Manifest-based policy and connection timeouts remain planned.
+> [!info] Current system and accepted design
+> Init currently combines bootstrap, service brokering and launch. The next two sections describe the accepted separation. The sections from [The Coordinator](#the-coordinator) onward document the implementation that ships today.
 
-Service coordination is how a program reaches a service it was not endowed with at creation.
-The kernel provides no naming: names, registration, and connection policy live in one userspace task, the coordinator.
-This is the name-to-channel layer only.
-It is deliberately smaller than the full [[Object Model]] endgame -- no type registration, no [[Object Transaction Programs|transaction programs]], no three-path dispatch.
-Those arrive later and subsume none of this: the coordinator routes *connections*; the type system will route *operations*.
+## Responsibilities
+
+| Owner | Contract |
+| --- | --- |
+| Kernel | Maintain the task inventory and [Capability Registry](Capability%20Registry.md), handle rights, sender identity, grant provenance, waits and notifications. |
+| Init | Supervise foundational services. Start them, monitor task handles and facilitate recovery under userspace policy. |
+| Service manager | Discover installed providers at runtime, resolve dependencies and decide when to activate or restart providers. |
+| Executor | Open absolute executable paths, resolve requirements and construct the [application environment](Application%20Execution.md). |
+| ELF loader | Use private construction authority to map and start tasks from immutable image contents. |
+
+Executable loading leaves ELF parsing, manifests and filesystem paths in userspace. Providers interpret entitlement scopes. Ordinary applications can keep running if the executor exits. A program becomes supervised through explicit authority held by a supervisor. Launch alone creates no permanent parent relationship.
+
+## Configured bootstrap
+
+A system builder supplies init with **ordered phases** containing the initial executables. The configuration selects the bootstrap set for a particular machine. A provider manifest instead describes an executable's services, requirements and preferred activation. Preserve the two [boot inputs](Initrd.md) and the kernel's opaque handoff. The configuration can travel inside the archive. Its encoding and location are packaging choices.
+
+Init reads the initial configuration directly from boot data before file access exists. It can bootstrap the loader with its initial construction authority. Every phase starts its members concurrently and advances only after every member explicitly sends **`READY`** to init. Place prerequisites in earlier phases. Registration or a successful task start alone cannot satisfy readiness. No provider can wait on a later phase to become ready.
+
+Every configured member is required. Failure to start, death during startup or expiry of a readiness timeout stops bootstrap. Report the phase, executable and available cause, unwind partial startup and return control to the kernel diagnostic environment. This does not authorize a second kernel launch of init in that boot. Normal runtime activation and recovery are separate from failed bootstrap.
+
+After bootstrap, the service manager can scan designated locations and direct init to start providers according to the [activation contract](Capability%20Registry.md#providers-and-activation). The system builder can place the manager and file providers in the initial phases without requiring init to solve the full dependency graph.
 
 ## The Coordinator
-The coordinator is the first and only task the kernel launches -- it is the program named init.
-It is both process manager and service broker, and the two roles are one mechanism: because the coordinator spawns every other task, it already holds the parent end of every task's bootstrap channel, so **the parent mailbox is the coordinator channel**.
-There is no separate broker endowment and no discovery syscall.
-A task that can talk to anything at all can talk to the coordinator, because the bootstrap channel is the one channel every task is born holding.
+
+The kernel launches init directly. For each subsequent task the loader returns the parent end of its bootstrap channel to init. Today this channel carries requests for named services. No separate discovery syscall exists.
 
 After successful bootstrap, the coordinator serves for the lifetime of the system.
 Until task restart and supervision exist, it is a single point of failure; this is accepted, as it is for the kernel itself.
-A task observes coordinator death as `PEER_CLOSED` on its mailbox -- the existing orphan signal.
+A task observes loss of the opposite mailbox endpoint as `PEER_CLOSED`. The task's own lifetime is independent.
 
 ## Spawning
-The coordinator sends executable-content VMOs to the ELF loader service. A successful reply returns the new task's handle and the parent end of its bootstrap channel.
-The VMO supplies content; the loader's separate TaskFactory capability supplies construction authority. There is no kernel-side list of programs.
 
-Spawning is also where [[Standard Streams|stdio]] is wired: the coordinator mints the socket pairs behind a new task's input, output, and error streams, mails the task its ends, and routes the read ends of output and error to the console server.
+The coordinator sends executable-content VMOs to the ELF loader service. A successful reply returns the new task's handle and the parent end of its bootstrap channel.
+The VMO supplies content. The loader's separate TaskFactory capability supplies construction authority. The kernel tracks live tasks independently of init. It has no executable catalog.
+
+The interactive terminal supplies socket pairs. Init passes the shell its [standard streams](Standard%20Streams.md). Today there is no shared console server or general endowment for programs launched by the shell.
 
 Limine supplies two userspace boot inputs: `init.bin` and `initrd.tar`. The kernel loads init, wraps the opaque initrd bytes in a read-only wired VMO, and sends one INITRD message after init's bootstrap handles. Its payload carries the exact byte size. The first handle supplies the content. An interactive launch adds three [[Standard Streams|terminal sockets]]. The kernel does not read archive entries or executable names.
 
@@ -68,8 +83,7 @@ The coordinator handles two requests for service discovery, REGISTER and CONNECT
 
 **Register** claims a name -- a flat lowercase string, no hierarchy.
 No handle accompanies it; a name is a claim, not an endpoint.
-A registration lives exactly as long as its claimant: when a task's mailbox reports `PEER_CLOSED`, the coordinator removes its names.
-Exit, crash, and kill are indistinguishable here, which is the point.
+Init associates the registration with a mailbox and removes its names on `PEER_CLOSED`. Channel closure and task termination are distinct observations.
 
 **Connect** asks for a name.
 The coordinator mints a fresh channel pair, replies to the client with one end, and sends the registrant a new-connection message carrying the other end.
@@ -81,20 +95,12 @@ Boot ordering therefore does not matter -- a client may connect before its serve
 A name that never appears parks the request forever, which is acceptable while clients wait with bounded timeouts; a negative-reply policy can be added as an opcode later.
 
 ## Policy
-Registration and connection are open: any task may claim any free name, any task may connect to anything, and the coordinator logs every request.
-What this design builds is not the rules but the enforcement point.
-Every request arrives on a mailbox whose provenance the coordinator knows -- it spawned the sender from a named image -- so identity is unforgeable without any kernel involvement.
-When program manifests exist, per-program rules (which names a program may register, which services it may reach) drop into the coordinator without new mechanism.
-See [[Design Principles#Bricks and houses]]: naming and policy are a house, and the kernel supplies only the bricks it already had.
+Today any task with the coordinator channel may claim a free name or ask to connect. The coordinator logs requests. It knows which child received a mailbox initially, but channel endpoints can move. That association cannot authenticate the current sender of a message.
+
+Under the accepted design, [per-message authority](Entitlements.md#requests-and-delegated-resources) follows the sender and all ordinary discovery goes through authorized views. The current open `REGISTER`, `CONNECT` and image-based `LAUNCH` requests cannot remain an unrestricted alternate route for applications. Boot-only delivery, init's kernel-facing `IMAGE` path and the loader's private construction protocol have different callers and authority. Preserve the [bootstrap channel constraints](Accepted%20Constraints.md).
 
 ## Relationship to the Type System
 [[Server Lifecycle]] describes servers that register *object types* with the kernel; that machinery is unimplemented and unchanged by this design.
-Name registration with the coordinator is a different, earlier layer: it routes a client to a channel, and everything after that is convention between the two peers.
-When type registration lands, a server will likely do both -- claim a name for discovery, register types for kernel-mediated dispatch -- and the coordinator's manifest is the natural place to record who may do which.
+Service publication routes connections. Object type registration describes how the kernel dispatches operations on an object. One server may do both. A protocol version in a service name is independent of a type ID and of the message envelope's opcode space.
 
-## Relationship to Other Subsystems
-- [[Task Model]] -- the coordinator is every task's parent; spawn, kill, and exit status are task operations
-- [[IPC Primitives]] -- channels carry the protocol; ports multiplex server event loops; handle transfer moves the minted ends
-- [[Syscall Interface]] -- spawn is a handle syscall on a VMO; there are no discovery syscalls
-- [[Server Lifecycle]] -- the future type-registration layer this design deliberately does not touch
-- [[Design Principles]] -- bricks and houses; the kernel is taught, not grown
+See [Task Model](Task%20Model.md), [IPC Primitives](IPC%20Primitives.md), [Executable Loading](Executable%20Loading.md) and [Application Execution](Application%20Execution.md) for the related contracts.

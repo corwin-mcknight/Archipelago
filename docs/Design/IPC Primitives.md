@@ -1,16 +1,19 @@
 # IPC Primitives
 
 > [!info] Design
-> This page describes the planned design. A first minimal channel pair is implemented (endpoint objects, bounded per-direction FIFO queues, READABLE/WRITABLE/PEER_CLOSED signals), along with signal wait and poll on any handle with a nanosecond timeout, handle transfer through kernel-table escrow gated by the transfer right on the channel handle, and ports with signal bindings and packet delivery; sockets, server dispatch, and the message metadata/header regions are not.
+> Channels, stream sockets, waits, ports and handle transfer are implemented. The full server dispatch model and sender entitlement context are planned.
 
 The kernel provides several IPC primitives for communication between processes and between processes and servers.
-All are [[Object Model|kernel objects]] accessed through capability handles, and all operations go through the [[Object Model#Three-Path Dispatch|three-path dispatch model]].
-IPC is the fallback path -- when [[Object Transaction Programs]] cannot reject or complete an operation in-kernel, the operation is packaged as a message and forwarded to the owning server.
+These [[Object Model|kernel objects]] are accessed through capability handles. The planned [[Object Model#Three-Path Dispatch|three-path dispatch model]] uses IPC when [[Object Transaction Programs]] cannot reject or complete an operation in the kernel.
 See [[Design Principles#Performance through avoidance, not speed]].
 
 ## Messages
-A message is the unit of data that moves through the IPC system.
-Every message has three regions:
+Today [channel receive](../../src/sys/kernel/syscalls/channel.cpp) returns the delivered handle count and byte count. A message can carry [four handles](../../src/sys/kernel/includes/abi/syscall.h). A partial handle delivery must not become a valid application startup record.
+
+The accepted [entitlement contract](Entitlements.md#requests-and-delegated-resources) requires kernel-attributed sender context for each message. This is independent of application payloads, transaction IDs and the endpoint's original owner. Forwarding is a new send by the intermediary.
+
+The full dispatch design divides a message into three regions.
+
 - **Metadata** -- kernel-owned fields that describe the message.
   Includes the opcode, total message size, handle count, the invoking handle's rights, signal mask, and queue depth.
   Always available to [[Object Transaction Programs#Data access|transaction programs]] and immutable for the duration of a syscall.
@@ -156,9 +159,7 @@ If the channel is destroyed while handles are in escrow, the kernel closes them 
 The transferred handle arrives with a new handle ID but the same rights.
 The object's reference count is unaffected during transfer because the reference moves rather than being copied and released.
 
-To transfer a handle with reduced rights, the sender first [[Handle Table#Duplicate|duplicates]] the handle with a restricted rights mask and transfers the duplicate.
-The original handle remains in the sender's table.
-This composes the two handle operations rather than requiring a special combined primitive.
+On types that support [duplication](Handle%20Table.md#creation-and-duplication), a sender with `RIGHT_DUPLICATE` can keep its own handle and send a narrower duplicate. Current channel and socket ends are move-only. A sender can restrict such a handle in place before transfer, giving up the endpoint. [Shared foreground streams](Standard%20Streams.md#foreground-execution) require a change to socket sharing.
 
 A transfer right on the channel handle gates whether handle transfer is permitted through that channel.
 A channel without transfer rights can carry data messages but not handles.
