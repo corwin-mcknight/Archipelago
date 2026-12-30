@@ -12,7 +12,7 @@ RUNTIME_ROOT = Path("usr/share/initrd")
 INITRD_PATH = Path("boot/initrd.tar")
 MAX_ARCHIVE_SIZE = 64 * 1024 * 1024
 MAX_PATH_SIZE = 255
-MAX_BOOTSTRAP_SERVERS = 8  # Plus the dedicated ELF loader.
+MAX_BOOTSTRAP_SERVERS = 16  # Plus the dedicated ELF loader.
 BOOTSTRAP_NAME = re.compile(r"bootstrap/([a-z][a-z0-9_]{0,30})\.elf\Z")
 
 
@@ -60,7 +60,7 @@ def write_archive(runtime_root, output):
                 if match[1] != "elf_loader":
                     bootstrap_servers += 1
                     if bootstrap_servers > MAX_BOOTSTRAP_SERVERS:
-                        raise ValueError("initrd has more than 8 bootstrap servers")
+                        raise ValueError(f"initrd has more than {MAX_BOOTSTRAP_SERVERS} bootstrap servers")
             entries.append((archive_name, path, mode))
 
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -93,7 +93,8 @@ def write_archive(runtime_root, output):
 def assemble_initrd(sysroot):
     """Refresh boot/initrd.tar from the current composed runtime tree."""
     sysroot = Path(sysroot)
-    for required in (sysroot / "boot/init.bin", sysroot / RUNTIME_ROOT / "bootstrap/elf_loader.elf"):
+    for required in (sysroot / "boot/init.bin", sysroot / RUNTIME_ROOT / "bootstrap/elf_loader.elf",
+                     sysroot / RUNTIME_ROOT / "etc/bootstrap.conf"):
         if not required.is_file() or required.is_symlink():
             raise ValueError(f"{required} missing or not a regular file; run `plume build`")
     write_archive(sysroot / RUNTIME_ROOT, sysroot / INITRD_PATH)

@@ -57,7 +57,7 @@ endif
 # Every .cpp directly under tests/ is host-tier: the directory is the routing, so there is no list to
 # keep in sync with the kernel build. Tests that need the kernel environment live in tests/freestanding/
 # (compiled only by the kernel); the harness lives in tests/runner/ (compiled with host flags below).
-HOSTED_SRCS := $(wildcard $(HOSTED_DIR)/*.cpp) $(LIVE_SOURCES)/lib/crt/tests/startup_test.cpp $(ELFSRC)/tests/elf_loader_test.cpp $(INITRDSRC)/tests/initrd_test.cpp $(FILESSRC)/tests/namespace_test.cpp
+HOSTED_SRCS := $(wildcard $(HOSTED_DIR)/*.cpp) $(LIVE_SOURCES)/sys/init/tests/bootstrap_test.cpp $(LIVE_SOURCES)/lib/crt/tests/startup_test.cpp $(ELFSRC)/tests/elf_loader_test.cpp $(INITRDSRC)/tests/initrd_test.cpp $(FILESSRC)/tests/namespace_test.cpp
 
 # Kernel logic the hosted tests link against, compiled with the amplifier. Pure data structures and
 # freestanding helpers only -- anything hardware-coupled must be a freestanding (QEMU-tier) test instead.

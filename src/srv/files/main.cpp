@@ -238,6 +238,9 @@ bool serve_parent() {
 
         if (header.opcode == ABI_COORD_OP_REGISTER && header.txid == REGISTER_TXID && size == DATA_AT && count == 0 &&
             header.status == 0) {
+            const abi_message_header ready{ABI_COORD_OP_READY, 0, 0};
+            sys_copy_out(0, &ready, sizeof(ready));
+            if (sys_is_error(sys_channel_send(PARENT, 0, sizeof(ready), 0, 0))) { return false; }
             continue;
         }
         if (header.opcode != ABI_COORD_OP_CONNECTION || header.status != 0 || header.txid != 0 || count != 1 ||
@@ -280,7 +283,7 @@ bool startup() {
         sys_print("files: cannot bind parent mailbox\n");
         return false;
     }
-    // Init treats this registration on the designated child's mailbox as readiness.
+    // Signal readiness separately after init acknowledges registration.
     const abi_message_header registration{ABI_COORD_OP_REGISTER, 0, REGISTER_TXID};
     sys_copy_out(0, &registration, DATA_AT);
     sys_copy_out(DATA_AT, NAME, sizeof(NAME) - 1);
