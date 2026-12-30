@@ -72,7 +72,7 @@ SUPPORT_SRCS := $(KSRC)/core/std/stdlib.cpp $(KSRC)/obj/object.cpp $(KSRC)/obj/h
 	$(INITRDSRC)/reader.cpp $(FILESSRC)/archive.cpp
 
 AMP_SRCS := $(HOSTED_SRCS) $(SUPPORT_SRCS)
-# The channel object and syscall implementation share a basename.
+# Preserve paths so obj/channel.cpp and syscalls/channel.cpp can share a basename.
 AMP_OBJS := $(patsubst $(LIVE_SOURCES)/%.cpp,$(OBJDIR)/%.o,$(AMP_SRCS))
 
 pkg_build:
@@ -81,8 +81,9 @@ pkg_build:
 	python3 $(FILESDIR)/../../shared/mantool.py compile $(ELFSRC)/tests/manifest.json $(OBJDIR)/manifest.bin
 	python3 -c 'import sys; print(",".join(map(str, sys.stdin.buffer.read())))' < $(OBJDIR)/manifest.bin > $(OBJDIR)/manifest.inc
 	@for src in $(AMP_SRCS); do \
-		rel=$${src#$(LIVE_SOURCES)/}; obj=$(OBJDIR)/$${rel%.cpp}.o; \
-		mkdir -p $$(dirname $$obj); \
+		relative=$${src#$(LIVE_SOURCES)/}; \
+		obj=$(OBJDIR)/$${relative%.cpp}.o; \
+		mkdir -p "$${obj%/*}" || exit 1; \
 		echo "  CXX (amplifier) $$src"; \
 		$(CXX) $(AMP_FLAGS) $(INC_KERNEL) $(INC_CRT) -c $$src -o $$obj || exit 1; \
 	done

@@ -33,7 +33,7 @@ uint64_t sys_channel_create(sched::Thread& self, uint64_t offset);
 uint64_t sys_channel_send(sched::Thread& self, uint64_t handle, uint64_t offset, uint64_t length,
                           uint64_t handles_offset, uint64_t handle_count);
 uint64_t sys_channel_recv(sched::Thread& self, uint64_t handle, uint64_t offset, uint64_t capacity,
-                          uint64_t handles_offset, uint64_t handle_capacity);
+                          uint64_t handles_offset, uint64_t handle_capacity, ktl::maybe<uint64_t> context_offset = {});
 uint64_t sys_object_wait(sched::Thread& self, uint64_t handle, uint64_t mask, uint64_t timeout_ns);
 uint64_t sys_port_create(sched::Thread& self);
 uint64_t sys_port_bind(sched::Thread& self, uint64_t port_handle, uint64_t object_handle, uint64_t key, uint64_t mask);

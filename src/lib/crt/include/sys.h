@@ -85,6 +85,11 @@ uint64_t sys_channel_send(uint64_t handle, uint64_t offset, uint64_t length, uin
 uint64_t sys_channel_recv(uint64_t handle, uint64_t offset, uint64_t capacity, uint64_t handles_offset,
                           uint64_t handle_capacity);
 
+// On success, also read abi_sender_context from context_offset. Close its entitlements
+// handle independently of arrived cargo. The three output windows must be disjoint.
+uint64_t sys_channel_recv_context(uint64_t handle, uint64_t offset, uint64_t capacity, uint64_t handles_offset,
+                                  uint64_t handle_capacity, uint64_t context_offset);
+
 // Drain a channel to exhaustion: every queued message lands at msg_at (bytes, up to msg_cap) and
 // handles_at (arrived handles, up to handle_cap) and goes through consume(ctx, recv's return
 // value); a message wider than either window is discarded by the kernel and skipped here, so a

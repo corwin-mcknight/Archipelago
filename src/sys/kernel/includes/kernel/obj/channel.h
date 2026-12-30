@@ -10,10 +10,13 @@
 #include <ktl/result>
 #include <ktl/utility>
 
+namespace kernel::sched { class Task; }
+
 namespace kernel::obj {
 
 struct channel_state;
 class Channel;
+class EntitlementSet;
 
 // Message pages: Allocates from PMM, a message is at most MAX_MESSAGE_BYTES (1 page) via physmap.
 // Returns 0 when no page is available.
@@ -34,7 +37,7 @@ class MessageBuffer {
     MessageBuffer(MessageBuffer&& other) noexcept : m_page(other.m_page), m_length(other.m_length) {
         other.m_page   = 0;
         other.m_length = 0;
-        adopt_handles(other);
+        adopt_metadata(other);
     }
     MessageBuffer& operator=(MessageBuffer&& other) noexcept {
         if (this != &other) {
@@ -43,7 +46,7 @@ class MessageBuffer {
             m_length       = other.m_length;
             other.m_page   = 0;
             other.m_length = 0;
-            adopt_handles(other);
+            adopt_metadata(other);
         }
         return *this;
     }
@@ -56,6 +59,8 @@ class MessageBuffer {
     uint8_t* data() { return reinterpret_cast<uint8_t*>(m_page); }
     const uint8_t* data() const { return reinterpret_cast<const uint8_t*>(m_page); }
     size_t size() const { return m_length; }
+    ObjectId sender_id() const { return m_sender_id; }
+    const ktl::ref<EntitlementSet>& sender_entitlements() const { return m_sender; }
 
     // Attach an escrowed kernel-table handle; false once every slot is occupied.
     bool attach_handle(HandleId id) {
@@ -78,8 +83,11 @@ class MessageBuffer {
 
     bool creates_channel_cycle(const Channel& channel) const;
 
-    void adopt_handles(MessageBuffer& other) {
-        m_handle_count = other.m_handle_count;
+    void adopt_metadata(MessageBuffer& other) {
+        m_sender_id       = other.m_sender_id;
+        m_sender          = ktl::move(other.m_sender);
+        other.m_sender_id = 0;
+        m_handle_count    = other.m_handle_count;
         for (size_t i = 0; i < m_handle_count; i++) { m_handles[i] = other.m_handles[i]; }
         other.m_handle_count = 0;
     }
@@ -92,8 +100,10 @@ class MessageBuffer {
     }
     void release_handles();
 
-    uintptr_t m_page = 0;
-    size_t m_length  = 0;
+    uintptr_t m_page     = 0;
+    size_t m_length      = 0;
+    ObjectId m_sender_id = 0;
+    ktl::ref<EntitlementSet> m_sender;
     HandleId m_handles[MAX_HANDLES];
     size_t m_handle_count = 0;
 };
@@ -133,7 +143,9 @@ class Channel : public Object {
     // Queue `message` on the peer's incoming queue. peer_closed if the opposite endpoint is gone,
     // capacity_exhausted if the peer's queue is full (wait on WRITABLE and retry). The size cap
     // is enforced where the message is created, so an in-hand MessageBuffer always fits.
+    // Kernel-originated traffic uses task zero. User sends always supply the calling task.
     ktl::result<void> write(MessageBuffer message);
+    ktl::result<void> write(MessageBuffer message, const sched::Task& sender);
 
     // Dequeue this endpoint's front message. truncated if it exceeds max_bytes or carries more
     // handles than max_handles -- the message is consumed and discarded (its handles closed), so
@@ -158,7 +170,7 @@ class Channel : public Object {
     // A published pair carries only kernel-issued connection offers, towards the provider.
     static ktl::result<ktl::ref<Channel>> take_publisher(HandleTable& table, HandleId id);
     void mark_pending_offer(const Channel& publisher);
-    ktl::result<void> enqueue(MessageBuffer message, bool connection);
+    ktl::result<void> enqueue(MessageBuffer message, const sched::Task& sender, bool connection);
 
     ktl::ref<channel_state> m_state;
     uint32_t m_side;

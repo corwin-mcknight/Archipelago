@@ -279,6 +279,13 @@ typedef struct abi_registry_request {
 #define ABI_SYS_ENTITLEMENT 32ull    /* operation, arg0, arg1, arg2 */
 #define ABI_SYS_TASK_BUILD_SET 33ull /* factory, entitlement set (TRANSFER); seals this construction's set once */
 
+// Same operands and result as CHANNEL_RECV plus arg5 = IPC offset of abi_sender_context.
+// All nonempty output windows must be disjoint. On success the read-only sender set is
+// independent of the four cargo slots and must be closed separately by the receiver.
+// Invalid windows leave the message queued. Failure to install the sender handle consumes
+// and discards it, as does truncation. Ignore all outputs on error.
+#define ABI_SYS_CHANNEL_RECV_CONTEXT 34ull
+
 // Page-aligned ranges; private snapshot of the source VMO, never an executable-format record.
 // prot must be R, RW, or RX. Successfully mapped bytes are independent of subsequent source writes.
 typedef struct abi_task_build_mapping {
@@ -327,6 +334,7 @@ constexpr uint64_t SYS_OBJ_INFO                = ABI_SYS_OBJ_INFO;
 constexpr uint64_t SYS_CHANNEL_CREATE          = ABI_SYS_CHANNEL_CREATE;
 constexpr uint64_t SYS_CHANNEL_SEND            = ABI_SYS_CHANNEL_SEND;
 constexpr uint64_t SYS_CHANNEL_RECV            = ABI_SYS_CHANNEL_RECV;
+constexpr uint64_t SYS_CHANNEL_RECV_CONTEXT    = ABI_SYS_CHANNEL_RECV_CONTEXT;
 constexpr uint64_t CHANNEL_MAX_MESSAGE_HANDLES = ABI_CHANNEL_MAX_MESSAGE_HANDLES;
 constexpr int64_t ERR_TRUNCATED                = ABI_ERR_TRUNCATED;
 constexpr int64_t ERR_WOULD_BLOCK              = ABI_ERR_WOULD_BLOCK;
@@ -414,6 +422,7 @@ constexpr syscall_descriptor SYSCALL_DESCRIPTORS[] = {
     {SYS_REGISTRY, 2},
     {ABI_SYS_ENTITLEMENT, 4},
     {ABI_SYS_TASK_BUILD_SET, 2},
+    {ABI_SYS_CHANNEL_RECV_CONTEXT, 6},
 };
 
 consteval bool syscall_descriptors_are_valid() {

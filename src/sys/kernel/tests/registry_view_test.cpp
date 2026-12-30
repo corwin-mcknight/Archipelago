@@ -45,6 +45,8 @@ struct Caller : IpcBufferFixture, RegistryCaller {
 uint64_t accept(Channel& provider, HandleTable& table) {
     KTEST_UNWRAP(offer, provider.read(sizeof(abi_message_header) + SERVICE.size, 1));
     KTEST_REQUIRE_EQUAL(offer.size(), sizeof(abi_message_header) + SERVICE.size);
+    KTEST_EXPECT_EQUAL(offer.sender_id(), kernel_task()->id());
+    KTEST_EXPECT_TRUE(offer.sender_entitlements() == kernel_task()->entitlements());
     abi_message_header header;
     __builtin_memcpy(&header, offer.data(), sizeof(header));
     KTEST_EXPECT_ALL(header.opcode == ABI_COORD_OP_CONNECTION, header.status == 0, header.txid == 0);

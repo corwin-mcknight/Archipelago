@@ -1,7 +1,7 @@
 # IPC Primitives
 
 > [!info] Design
-> Channels, stream sockets, waits, ports and handle transfer are implemented. The full server dispatch model and sender entitlement context are planned.
+> Channels, per-message sender attribution, stream sockets, waits, ports and handle transfer are implemented. The full server dispatch model is planned.
 
 The kernel provides several IPC primitives for communication between processes and between processes and servers.
 These [[Object Model|kernel objects]] are accessed through capability handles. The planned [[Object Model#Three-Path Dispatch|three-path dispatch model]] uses IPC when [[Object Transaction Programs]] cannot reject or complete an operation in the kernel.
@@ -10,7 +10,9 @@ See [[Design Principles#Performance through avoidance, not speed]].
 ## Messages
 Today [channel receive](../../src/sys/kernel/syscalls/channel.cpp) returns the delivered handle count and byte count. A message can carry [four handles](../../src/sys/kernel/includes/abi/syscall.h). A partial handle delivery must not become a valid application startup record.
 
-The accepted [entitlement contract](Entitlements.md#requests-and-delegated-resources) requires kernel-attributed sender context for each message. This is independent of application payloads, transaction IDs and the endpoint's original owner. Forwarding is a new send by the intermediary.
+Every send captures the **actual sending task** and a reference to its live entitlement set. Moving a channel endpoint changes who can send subsequent messages. It leaves earlier messages attributed to their original sender. Forwarding is a fresh send by the intermediary, even if it copies every byte and passes on a handle to the earlier set.
+
+[Context-aware receive](../Kernel/Entitlements.md#authenticated-channel-requests) delivers the sender identity and a read-only set handle separately from application bytes, transaction IDs and transferred objects. Services that need sender authority use this form and inspect current grants before acting. Ordinary receive discards the attribution without installing a handle.
 
 The full dispatch design divides a message into three regions.
 
@@ -154,7 +156,7 @@ When a handle is sent through a channel:
 
 The object stays alive throughout because the kernel's reference keeps it pinned.
 There is no special "in-flight" state -- a handle in transit is just a handle in a table, the same as always.
-If the channel is destroyed while handles are in escrow, the kernel closes them normally.
+Closing an endpoint releases every unread message addressed to it, including escrow and sender references. The surviving endpoint can still drain messages already sent to it. `PEER_CLOSED` reports endpoint lifetime independently of task termination.
 
 The transferred handle arrives with a new handle ID but the same rights.
 The object's reference count is unaffected during transfer because the reference moves rather than being copied and released.

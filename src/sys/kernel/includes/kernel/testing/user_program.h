@@ -75,6 +75,33 @@ class UserProgram {
 #endif
     }
 
+    // Read the first word of abi_sender_context at offset 96, passed in the sixth
+    // syscall argument. This exercises the architecture entry path from user mode.
+    void exit_with_bootstrap_sender() {
+        save_ipc_base();
+#if defined(ARCH_X86_64)
+        byte(0x41);
+        byte(0xb9);
+        word(96);  // r9d = context offset
+#elif defined(ARCH_RISCV64)
+        word(0x06000793);  // li a5, 96
+#endif
+        syscall(ABI_SYS_CHANNEL_RECV_CONTEXT, ABI_BOOTSTRAP_HANDLE, 0, 0, 32, 4);
+#if defined(ARCH_X86_64)
+        byte(0x8b);
+        byte(0x7b);
+        byte(96);  // mov edi, [rbx + 96]
+        byte(0xb8);
+        word(ABI_SYS_EXIT);
+        byte(0x0f);
+        byte(0x05);
+#elif defined(ARCH_RISCV64)
+        word(0x06043503);  // ld a0, 96(s0)
+        word((ABI_SYS_EXIT << 20) | 0x893);
+        word(0x73);
+#endif
+    }
+
     void block_on_port() {
         syscall(ABI_SYS_PORT_CREATE);
 #if defined(ARCH_X86_64)

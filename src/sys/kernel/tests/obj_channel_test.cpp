@@ -217,3 +217,35 @@ KTEST_CASE(obj_channel_rejects_pair_endpoint_in_escrow) {
     KTEST_EXPECT_TRUE(escrow.count() == baseline);
     KTEST_EXPECT_ERR(pair.second->read(64), ktl::errc::would_block);
 }
+
+KTEST_CASE(obj_channel_receiver_close_releases_undeliverable_escrow) {
+    auto& escrow    = kernel::sched::kernel_task()->handles();
+    size_t baseline = escrow.count();
+    bool destroyed  = false;
+    KTEST_UNWRAP(pair, Channel::create());
+    KTEST_UNWRAP(cargo, escrow.emplace<TestObjA>(RIGHT_READ, &destroyed));
+    auto pending = message_of("unread");
+    KTEST_REQUIRE(pending.attach_handle(cargo));
+    KTEST_REQUIRE(pair.first->write(ktl::move(pending)));
+    KTEST_REQUIRE(pair.second->write(message_of("still deliverable")));
+    pair.second.reset();
+    KTEST_EXPECT_ALL(destroyed, escrow.count() == baseline);
+    KTEST_UNWRAP(reply, pair.first->read(32));
+    KTEST_EXPECT_TRUE(payload_equals(reply, "still deliverable"));
+    KTEST_EXPECT_ERR(pair.first->read(32), ktl::errc::peer_closed);
+}
+
+KTEST_CASE(obj_channel_forwarded_buffer_is_stamped_again) {
+    kernel::sched::Task original;
+    kernel::sched::Task proxy;
+    KTEST_UNWRAP(first, Channel::create());
+    KTEST_UNWRAP(second, Channel::create());
+    KTEST_REQUIRE(first.first->write(message_of("forwarded"), original));
+    KTEST_UNWRAP(message, first.second->read(32));
+    KTEST_EXPECT_ALL(message.sender_id() == original.id(), message.sender_entitlements() == original.entitlements());
+    KTEST_REQUIRE(second.first->write(ktl::move(message), proxy));
+    KTEST_EXPECT_ALL(message.sender_id() == 0, !message.sender_entitlements());
+    KTEST_UNWRAP(received, second.second->read(32));
+    KTEST_EXPECT_ALL(received.sender_id() == proxy.id(), received.sender_entitlements() == proxy.entitlements(),
+                     payload_equals(received, "forwarded"), original.entitlements().ref_count() == 1);
+}

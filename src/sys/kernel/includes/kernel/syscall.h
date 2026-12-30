@@ -10,8 +10,8 @@ namespace syscall = ::abi::syscall;
 }
 
 // Six argument registers -- as many as either architecture's calling convention carries, so the
-// entry assembly never needs widening. Five is the most any syscall reads today (the channel
-// operations); the rest are carried so a wider operation never needs entry-assembly changes.
+// entry assembly never needs widening. CHANNEL_RECV_CONTEXT uses all six for the channel,
+// two output windows and the separate sender context offset.
 //
 // Note this is a seven-parameter function, one past what SysV passes in registers on x86_64, so a5
 // arrives on the stack there. riscv64 has eight argument registers and passes all seven.

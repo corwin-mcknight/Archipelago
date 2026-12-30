@@ -143,6 +143,12 @@ uint64_t sys_channel_recv(uint64_t handle, uint64_t offset, uint64_t capacity, u
     return syscall6(ABI_SYS_CHANNEL_RECV, handle, offset, capacity, handles_offset, handle_capacity, 0);
 }
 
+uint64_t sys_channel_recv_context(uint64_t handle, uint64_t offset, uint64_t capacity, uint64_t handles_offset,
+                                  uint64_t handle_capacity, uint64_t context_offset) {
+    return syscall6(ABI_SYS_CHANNEL_RECV_CONTEXT, handle, offset, capacity, handles_offset, handle_capacity,
+                    context_offset);
+}
+
 uint64_t sys_object_wait(uint64_t handle, uint64_t mask, uint64_t timeout_ns) {
     return syscall3(ABI_SYS_OBJECT_WAIT, handle, mask, timeout_ns);
 }
