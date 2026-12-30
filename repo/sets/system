@@ -11,3 +11,4 @@ sys/shell
 sys/selftest
 srv/echo
 srv/files
+app/pwd

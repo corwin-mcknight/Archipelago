@@ -1,7 +1,7 @@
 # Application Execution
 
 > [!info] Accepted design
-> The current [coordinator](Service%20Coordination.md) starts the shell and accepts image VMOs. Today `cat` runs inside the shell. This page specifies the replacement contract for ordinary applications. It defines behavior. Manifest encoding, numeric ABI constants and the tool's command syntax remain implementation choices.
+> The shell now launches `pwd` through the [foreground execution path](Service%20Coordination.md#running-a-foreground-program). This page describes the full application contract. Scoped file acquisition and a separate `cat` program remain pending. The current shell still handles `cat` internally.
 
 ## Running a command
 

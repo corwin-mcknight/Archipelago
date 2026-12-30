@@ -1,0 +1,5 @@
+{
+    "application": {"id": "com.archipelago.test.foreground", "name": "Foreground fixture"},
+    "requires": {"runner": "com.archipelago.executable.run"},
+    "optional": {"absent": "com.archipelago.test.missing"}
+}

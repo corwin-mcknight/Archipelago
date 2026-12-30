@@ -1,8 +1,10 @@
+#include <abi/entitlement.h>
 #include <abi/message.h>
 #include <abi/syscall.h>
 #include <elf/executable.h>
 #include <elf/loader.h>
 #include <elf/protocol.h>
+#include <elf/run.h>
 #include <fileservice/protocol.h>
 #include <initrd/initrd.h>
 #include <snapshot.h>
@@ -36,6 +38,7 @@ constexpr size_t MSG_AT            = 1024;  // recv payload landing
 constexpr size_t MSG_CAP           = 2048;
 
 constexpr uint64_t KEY_SELF        = 1;
+constexpr uint64_t KEY_FILES       = 2;
 constexpr uint64_t KEY_CHILD_BASE  = 0x100;
 constexpr size_t MAX_BOOTSTRAP     = bootstrap::MAX_SERVICES;
 constexpr size_t MAX_CHILDREN      = MAX_BOOTSTRAP + 1;  // Leave one slot for a legacy IMAGE request.
@@ -78,6 +81,10 @@ pending_connect g_pending[MAX_PENDING];
 uint64_t g_port;
 uint64_t g_factory;
 uint64_t g_registry;
+uint64_t g_grants;
+uint64_t g_files_offers   = STARTUP_NONE;
+size_t g_executor_slot    = MAX_CHILDREN;
+size_t g_files_slot       = MAX_CHILDREN;
 uint64_t g_loader_task    = UINT64_MAX;
 uint64_t g_loader_mailbox = UINT64_MAX;
 uint64_t g_load_txid      = 0;
@@ -190,16 +197,21 @@ bool register_service(size_t slot, uint64_t txid, const char* name, size_t name_
     return true;
 }
 
-// Transfer an image to the loader; the reply transfers ownership of the new child's task and
-// parent bootstrap endpoint back to init. Applications therefore keep init as their coordinator.
-uint64_t load_via_service(uint64_t vmo, uint64_t size, const char* name, size_t name_size) {
-    abi_message_header request{ELF_LOADER_LOAD, 0, ++g_load_txid};
+// Transfer the image and optional launch profile to the loader. Init receives
+// the new task and parent endpoint for bootstrap or native startup delivery.
+uint64_t load_via_service(uint64_t vmo, uint64_t size, const char* name, size_t name_size,
+                          uint64_t profile = STARTUP_NONE) {
+    const bool profiled = profile != STARTUP_NONE;
+    abi_message_header request{profiled ? ELF_LOADER_LOAD_PROFILE : ELF_LOADER_LOAD, 0, ++g_load_txid};
     abi_image_payload payload{size};
     sys_copy_out(0, &request, sizeof(request));
     sys_copy_out(sizeof(request), &payload, sizeof(payload));
     sys_copy_out(sizeof(request) + sizeof(payload), name, name_size);
-    sys_copy_out(HANDLE_AT, &vmo, sizeof(vmo));
-    uint64_t sent = sys_channel_send(g_loader_mailbox, 0, sizeof(request) + sizeof(payload) + name_size, HANDLE_AT, 1);
+    const uint64_t attachments[] = {vmo, profile};
+    sys_copy_out(HANDLE_AT, attachments, sizeof(attachments));
+    uint64_t sent = sys_channel_send(g_loader_mailbox, 0, sizeof(request) + sizeof(payload) + name_size, HANDLE_AT,
+                                     profiled ? 2 : 1);
+    if (profiled) { (void)sys_handle_close(profile); }
     // send may refuse before taking ownership. Closing the old generation is safe either way.
     (void)sys_handle_close(vmo);
     if (sys_is_error(sent)) { return sent; }
@@ -212,7 +224,7 @@ uint64_t load_via_service(uint64_t vmo, uint64_t size, const char* name, size_t 
     if (sys_is_error(reply)) { return reply; }
     abi_message_header response;
     sys_copy_in(&response, 0, sizeof(response));
-    if ((reply & 0xffffffff) != sizeof(response) || response.opcode != ELF_LOADER_LOAD ||
+    if ((reply & 0xffffffff) != sizeof(response) || response.opcode != request.opcode ||
         response.txid != request.txid || response.status != 0 || (reply >> 32) != 2) {
         sys_close_arrived(reply, SPAWN_AT);
         return static_cast<uint64_t>(ABI_ERR_INVALID_OPERATION);
@@ -248,8 +260,9 @@ struct Launch {
 
 // Native applications close their startup channel before entering app_main.
 // Return a task handle to the launcher without tracking the mailbox as a service.
-uint64_t launch_application(uint64_t image, uint64_t size, const char* name, size_t length, Launch& launch) {
-    const auto result = load_via_service(image, size, name, length);
+uint64_t launch_application(uint64_t image, uint64_t size, const char* name, size_t length, Launch& launch,
+                            uint64_t profile) {
+    const auto result = load_via_service(image, size, name, length, profile);
     if (sys_is_error(result)) { return result; }
     uint64_t handles[2];
     sys_copy_in(handles, SPAWN_AT, sizeof(handles));
@@ -520,6 +533,50 @@ bool endow_provider(size_t slot, uint64_t& retained_root, uint64_t& namespace_ro
 
 uint64_t mailbox(size_t member) { return member == 0 ? g_loader_mailbox : g_children[boot.slots[member]].mailbox; }
 
+uint64_t publish(const char* canonical) {
+    if (sys_is_error(sys_channel_create(PAIR_AT))) { return STARTUP_NONE; }
+    uint64_t pair[2];
+    sys_copy_in(pair, PAIR_AT, sizeof(pair));
+    if (sys_registry_publish_service(g_registry, canonical, pair[0])) {
+        (void)sys_handle_close(pair[0]);
+        (void)sys_handle_close(pair[1]);
+        return STARTUP_NONE;
+    }
+    return pair[1];
+}
+
+// The namespace daemon still accepts CONNECTION on its bootstrap mailbox.
+// Pass the offered endpoint through unchanged so the client talks to files directly.
+void forward_file_offer(void*, uint64_t received) {
+    if (g_files_slot == MAX_CHILDREN || (received >> 32) != 1) {
+        sys_close_arrived(received, ARRIVE_AT);
+        return;
+    }
+    uint64_t endpoint;
+    sys_copy_in(&endpoint, ARRIVE_AT, sizeof(endpoint));
+    if (sys_is_error(send_message(g_children[g_files_slot].mailbox, ABI_COORD_OP_CONNECTION, 0, 0, fileservice::NAME,
+                                  sizeof(fileservice::NAME) - 1, &endpoint))) {
+        (void)sys_handle_close(endpoint);
+    }
+}
+
+bool configure_executor(size_t slot) {
+    g_executor_slot          = slot;
+    const uint64_t handles[] = {publish(executor::SERVICE), sys_registry_new_view(g_registry),
+                                sys_handle_duplicate(g_grants, ABI_RIGHT_READ)};
+    for (auto handle : handles) {
+        if (sys_is_error(handle)) { return false; }
+    }
+    const char* services[] = {executor::FILES, executor::SERVICE};
+    for (const auto* name : services) {
+        if (sys_registry_alias(handles[1], name, g_registry, name)) { return false; }
+    }
+    const abi_message_header message{executor::CONFIGURE, 0, 0};
+    sys_copy_out(0, &message, sizeof(message));
+    sys_copy_out(HANDLE_AT, handles, sizeof(handles));
+    return !sys_channel_send(g_children[slot].mailbox, 0, sizeof(message), HANDLE_AT, 3);
+}
+
 bool start_member(size_t i, uint64_t& archive, size_t size) {
     const auto& spec     = boot.config.members[i];
     const auto& image    = *boot.selected[i];
@@ -535,7 +592,7 @@ bool start_member(size_t i, uint64_t& archive, size_t size) {
         size_t at = sys_stage(0, "coord: resolved ");
         at += sys_stage(at, declaration.key);
         at += sys_stage(at, " -> ");
-        at += sys_stage(at, result.program ? result.program->name : "init");
+        at += sys_stage(at, result.program->name);
         at += sys_stage(at, "\n");
         sys_write(0, at);
     }
@@ -553,10 +610,9 @@ bool start_member(size_t i, uint64_t& archive, size_t size) {
         auto result    = boot.catalog.lookup(manifest, d.key);
         binding.target = result.program ? boot.config.find(result.program->name) : nullptr;
         binding.status = result.status == bootstrap::Catalog::Status::MISSING ? ABI_ERR_NOT_FOUND : ABI_ERR_UNAVAILABLE;
-        // The built-in executor accepts LAUNCH on the parent mailbox, never CONNECT.
-        if (!result.program && result.status == bootstrap::Catalog::Status::READY) { binding.status = 0; }
     }
     const auto channel = mailbox(i);
+    if (bootstrap::equal(spec.name, "executor")) { return configure_executor(slot); }
     if (bootstrap::equal(spec.name, "initrd_fs")) {
         uint64_t moving = archive;
         archive         = UINT64_MAX;
@@ -578,7 +634,7 @@ bool wait_ready(size_t i) {
     const auto channel      = mailbox(i);
     bool needs_registration = bootstrap::equal(spec.name, fileservice::NAME) || bootstrap::equal(spec.name, "echo");
     for (const auto& d : boot.catalog.programs[boot.selected[i] - boot.installed].manifest) {
-        if (d.field == elf::Field::PROVIDER) { needs_registration = true; }
+        if (d.field == elf::Field::PROVIDER && !bootstrap::equal(spec.name, "executor")) { needs_registration = true; }
     }
     bool registered = false;
     for (;;) {
@@ -603,6 +659,14 @@ bool wait_ready(size_t i) {
                                     : (header.opcode == ABI_COORD_OP_READY && !header.txid);
         if (!ready || got != sizeof(header) || header.status || (!registered && needs_registration)) {
             return failure(spec, "invalid READY");
+        }
+        if (bootstrap::equal(spec.name, fileservice::NAME)) {
+            g_files_slot   = boot.slots[i];
+            g_files_offers = publish(executor::FILES);
+            if (sys_is_error(g_files_offers) ||
+                sys_port_bind(g_port, g_files_offers, KEY_FILES, ABI_CHANNEL_SIGNAL_READABLE)) {
+                return failure(spec, "file publication failed");
+            }
         }
         log_name("coord: ready ", spec.name, spec.length);
         return true;
@@ -705,9 +769,10 @@ bool start_shell(Terminal& terminal) {
         (void)sys_handle_close(image);
         return false;
     }
-    // The bootstrap shell has no declared services. Its directory is an explicit endowment.
+    // Shell command lookup and execution use separate, explicitly selected aliases.
     const auto view = sys_registry_new_view(g_registry);
-    if (sys_is_error(view) || sys_handle_restrict(view, ABI_RIGHT_READ) ||
+    if (sys_is_error(view) || sys_registry_alias(view, "run", g_registry, executor::SERVICE) ||
+        sys_registry_alias(view, "files", g_registry, executor::FILES) || sys_handle_restrict(view, ABI_RIGHT_READ) ||
         !startup_attach(&packet, &packet.record.view, view)) {
         if (!sys_is_error(view)) { (void)sys_handle_close(view); }
         (void)sys_handle_close(image);
@@ -717,7 +782,19 @@ bool start_shell(Terminal& terminal) {
         (void)sys_handle_close(image);
         return false;
     }
-    const auto task = launch_application(image, payload.size_bytes, "shell", 5, launch);
+    // Init supplies the initial run grant only to the configured shell.
+    const auto profile = sys_entitlement_create(g_grants, ABI_ENTITLEMENT_INDEPENDENT);
+    abi_entitlement_rule run{};
+    run.name_size = sizeof(executor::RUN_GRANT) - 1;
+    __builtin_memcpy(run.name, executor::RUN_GRANT, run.name_size);
+    sys_copy_out(0, &run, sizeof(run));
+    if (sys_is_error(profile) || sys_entitlement_declare(profile, 0, 1) ||
+        sys_handle_restrict(profile, ABI_RIGHT_TRANSFER)) {
+        if (!sys_is_error(profile)) { (void)sys_handle_close(profile); }
+        (void)sys_handle_close(image);
+        return false;
+    }
+    const auto task = launch_application(image, payload.size_bytes, "shell", 5, launch, profile);
     if (sys_is_error(task)) { return false; }
     // The initial shell runs independently of init's handle.
     (void)sys_handle_close(task);
@@ -781,10 +858,51 @@ bool launch_image(uint64_t image, uint64_t size) {
     return !sys_is_error(copy) && spawn_image(copy, size, label, sizeof(label) - 1);
 }
 
+// This request is accepted only on the private boot executor mailbox. The
+// worker supplies an immutable snapshot and a transfer-only pending profile.
+void construct_application(uint64_t received, abi_message_header header) {
+    const auto channel     = g_children[g_executor_slot].mailbox;
+    constexpr size_t fixed = sizeof(header) + sizeof(abi_image_payload);
+    const size_t size      = static_cast<uint32_t>(received);
+    if ((received >> 32) != 2 || size <= fixed || size > fixed + NAME_CAP || header.status || !header.txid) {
+        sys_close_arrived(received, ARRIVE_AT);
+        return;
+    }
+    abi_image_payload payload;
+    uint64_t input[2];
+    char name[NAME_CAP];
+    sys_copy_in(&payload, MSG_AT + sizeof(header), sizeof(payload));
+    sys_copy_in(input, ARRIVE_AT, sizeof(input));
+    sys_copy_in(name, MSG_AT + fixed, size - fixed);
+    const auto result = load_via_service(input[0], payload.size_bytes, name, size - fixed, input[1]);
+    if (sys_is_error(result)) {
+        (void)send_message(channel, header.opcode, static_cast<uint32_t>(executor::Status::START_FAILED), header.txid,
+                           nullptr, 0, nullptr);
+        return;
+    }
+    uint64_t handles[2];
+    sys_copy_in(handles, SPAWN_AT, sizeof(handles));
+    const auto keeper = sys_handle_duplicate(handles[0], ABI_RIGHT_WRITE);
+    sys_copy_out(0, &header, sizeof(header));
+    if (sys_is_error(keeper) || sys_handle_restrict(handles[0], ABI_RIGHT_READ | ABI_RIGHT_WRITE | ABI_RIGHT_WAIT) ||
+        sys_channel_send(channel, 0, sizeof(header), SPAWN_AT, 2)) {
+        (void)sys_task_kill(sys_is_error(keeper) ? handles[0] : keeper);
+        (void)sys_handle_close(handles[0]);
+        (void)sys_handle_close(handles[1]);
+        (void)send_message(channel, header.opcode, static_cast<uint32_t>(executor::Status::START_FAILED), header.txid,
+                           nullptr, 0, nullptr);
+    }
+    if (!sys_is_error(keeper)) { (void)sys_handle_close(keeper); }
+}
+
 void handle_child_message(size_t slot, uint64_t recv_result) {
     const size_t size = recv_result & 0xFFFFFFFF;
     abi_message_header header{};
     if (size >= sizeof(header)) { sys_copy_in(&header, MSG_AT, sizeof(header)); }
+    if (slot == g_executor_slot && header.opcode == executor::CONSTRUCT) {
+        construct_application(recv_result, header);
+        return;
+    }
     if (header.opcode == ABI_COORD_OP_LAUNCH) {
         bool started = false;
         if (header.status == 0 && header.txid != 0 && size == sizeof(header) + sizeof(abi_image_payload) &&
@@ -837,7 +955,9 @@ void handle_child_message(size_t slot, uint64_t recv_result) {
             const auto& binding = child.bindings[j];
             if (!name_equal(name, name_len, binding.alias, binding.length)) { continue; }
             auto status = binding.status;
-            if (binding.target) {
+            if (binding.target && bootstrap::equal(binding.target->name, "executor")) {
+                if (g_executor_slot != MAX_CHILDREN) { status = query ? 0 : ABI_ERR_INVALID_OPERATION; }
+            } else if (binding.target) {
                 const auto& target = *binding.target;
                 for (const auto& entry : g_names) {
                     if (!entry.used || !name_equal(entry.name, entry.name_len, target.name, target.length)) {
@@ -890,6 +1010,13 @@ void handle_child_message(size_t slot, uint64_t recv_result) {
 // A child's mailbox hung up: its registrations and parked connects die with it, and both handles
 // close so the task object can too. Exit, crash, and kill all look identical here, by design.
 void child_gone(size_t slot) {
+    if (slot == g_executor_slot) { g_executor_slot = MAX_CHILDREN; }
+    if (slot == g_files_slot) {
+        g_files_slot = MAX_CHILDREN;
+        (void)sys_port_unbind(g_port, KEY_FILES);
+        (void)sys_handle_close(g_files_offers);
+        g_files_offers = STARTUP_NONE;
+    }
     log_name("coord: child gone ", g_children[slot].name, g_children[slot].name_len);
     for (size_t i = 0; i < MAX_REGISTRATIONS; i++) {
         if (g_names[i].used && g_names[i].child == slot) { g_names[i].used = false; }
@@ -916,8 +1043,9 @@ extern "C" int main() {
 
     sys_copy_in(&g_factory, ARRIVE_AT + 3 * sizeof(uint64_t), sizeof(g_factory));
     // Only init can create the registry, before handing the factory to the loader.
+    g_grants   = sys_grant_admin_create(g_factory);
     g_registry = sys_registry_create(g_factory);
-    if (sys_is_error(g_registry)) {
+    if (sys_is_error(g_registry) || sys_is_error(g_grants)) {
         sys_print("coord: registry creation failed\n");
         return 1;
     }
@@ -981,6 +1109,8 @@ extern "C" int main() {
                     (void)spawn_image(vmo, payload.size_bytes, name, name_size);
                 },
                 nullptr);
+        } else if (key == KEY_FILES && g_files_offers != STARTUP_NONE) {
+            (void)sys_channel_drain(g_files_offers, MSG_AT, MSG_CAP, ARRIVE_AT, 1, forward_file_offer, nullptr);
         } else if (key >= KEY_CHILD_BASE && key < KEY_CHILD_BASE + MAX_CHILDREN) {
             size_t slot = static_cast<size_t>(key - KEY_CHILD_BASE);
             if (!g_children[slot].used) { continue; }

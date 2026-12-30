@@ -40,7 +40,7 @@ A task observes loss of the opposite mailbox endpoint as `PEER_CLOSED`. The task
 The coordinator sends executable-content VMOs to the ELF loader service. A successful reply returns the new task's handle and the parent end of its bootstrap channel.
 The VMO supplies content. The loader's separate TaskFactory capability supplies construction authority. The kernel tracks live tasks independently of init. It has no executable catalog.
 
-The interactive terminal supplies socket pairs. Init passes the shell its [standard streams](Standard%20Streams.md). Today there is no shared console server or general endowment for programs launched by the shell.
+The interactive terminal supplies socket pairs. Init passes the shell its [standard streams](Standard%20Streams.md). The shell shares directional socket copies with foreground applications.
 
 Limine supplies two userspace boot inputs: `init.bin` and `initrd.tar`. The kernel loads init, wraps the opaque initrd bytes in a read-only wired VMO, and sends one INITRD message after init's bootstrap handles. Its payload carries the exact byte size. The first handle supplies the content. An interactive launch adds three [[Standard Streams|terminal sockets]]. The kernel does not read archive entries or executable names.
 
@@ -54,26 +54,36 @@ The default configuration starts **executor** in its own phase after `files`. On
 
 Executor opens the path with byte-read access and no descendant rights. It asks for one read-only **SNAPSHOT**, maps the rounded extent and checks the ELF and optional manifest against the exact logical length. It returns that same VMO and length to init, which forwards them to the loader. The path is never reopened. Missing files, denied access, invalid paths, invalid executables and malformed manifests have distinct reply statuses. Failure leaves init serving other requests. A configuration without executor cannot launch the shell.
 
-This private exchange currently prepares only the bootstrap shell. It does not implement public application launch, resolve a new application's grants or return a task handle to an ordinary caller.
-
-Init creates the registry before giving the factory to the loader. The shell receives a **native startup record** with a fresh file service connection for its working directory `/` and an empty, read-only RegistryView. The shell currently declares no service aliases. It uses the directory handle directly for file operations.
+Init creates the registry and GrantAdmin before handing off the factory. It gives the configured shell a **native startup record** with a directory connection for `/` and a read-only RegistryView containing `files` and `run`. The loader binds the shell’s initial `com.archipelago.task.run` profile during construction.
 
 The launcher restricts its task handle to Read, Write and Wait. If delivery fails, it stops the new task. On success init closes its copy of the task handle and the shell continues independently. The CRT closes the startup channel before calling `app_main`, so init does not track this channel as a service mailbox.
 
-With terminal sockets attached, init passes all three streams and skips the selftest and writer fixtures. The shell accepts `help`, `ls`, `cat`, `write`, `append` and `exit`. Closing the terminal ends the shell and leaves init running. Launching arbitrary programs from the prompt is still unsupported.
+With terminal sockets attached, init passes all three streams and skips the selftest and writer fixtures. The shell accepts `help`, `ls`, `cat`, `write`, `append` and `exit`. Closing the terminal ends the shell and leaves init running. Other command names select executable files under `/boot/bin`. An absolute executable path skips search. Both `pwd` and `/boot/bin/pwd` run the packaged program.
 
 With no terminal, init supplies `/boot/etc/shell.rc` as the first string argument and omits the streams. The shell reads that script through its directory connection, uses debug output and exits at end of file.
 
-### Launching a file snapshot
+### Running a foreground program
 
-A child may send **LAUNCH** on its bootstrap channel under the current open policy. It transfers one VMO with exactly the Read right and an `abi_image_payload` giving the exact byte count from VMO offset zero. The request has status zero, a nonzero transaction ID and no trailing name. Init checks the size against the loader limit, takes a private copy to isolate the loader from writable aliases, and supplies the fixed task label `user-program`. The label cannot match a bootstrap service name. It carries no authority or proof of file provenance. The caller receives no task or factory handle.
+Init publishes **com.archipelago.executable.run** for executor. The provider receives the offer channel, a service view and a Read-only GrantAdmin. Init also publishes **com.archipelago.files.v1**. It forwards each offered file endpoint to the existing namespace daemon. After that handoff the client talks directly to the daemon.
+
+The shell acquires a fresh connection through its local `run` alias. [RUN](../../src/lib/elf/include/elf/run.h) carries a message envelope, the used bytes of a native startup record and an absolute path of up to 256 bytes without a trailing NUL. The record names a directory, its informational path, string arguments and optional stream copies. The executor supplies the view. An incoming view, capability argument or named endowment is invalid in this version. The executor watches up to 16 waiting connections on a port and consumes one request per connection.
+
+The executor reads the sender's entitlement set from the kernel receive context. An ordinary caller needs an active unscoped `com.archipelago.task.run` branch. The executor derives an ordinary profile from that caller. It opens the executable once, checks the ELF and manifest on its read-only snapshot, resolves requested aliases into a fresh view and narrows the view to Read. A declared required run entitlement can be inherited. Unsupported required entitlements fail launch and unavailable optional declarations are omitted. This interface cannot request an independent profile.
+
+**File access remains limited.** Until the file service enforces application scopes, the executor omits optional file service bindings, declines required ones and removes Write and Transfer from the supplied directory channel. An application can report its working directory without issuing file requests on it. The shell's own file commands still use its separate directory connection.
+
+The executor sends the same snapshot and a Transfer-only profile over its private channel to init. The loader binds the profile before starting the task. Init returns its parent endpoint and a task handle with Read, Write and Wait. The executor sends the complete startup record before replying to the caller. Failed startup delivery stops the child. After successful delivery the program can outlive both caller and executor. The shell waits for termination and reports nonzero exits, faults or interruption before reading another line.
+
+### Bootstrap snapshot launch
+
+A bootstrap client with a coordinator mailbox can still send **LAUNCH** for the image-based self-test. Ordinary applications receive only a startup channel, which the runtime closes before `app_main`. It transfers one VMO with exactly the Read right and an `abi_image_payload` giving the exact byte count from VMO offset zero. The request has status zero, a nonzero transaction ID and no trailing name. Init checks the size against the loader limit, takes a private copy to isolate the loader from writable aliases, and supplies the fixed task label `user-program`. The label cannot match a bootstrap service name. It carries no authority or proof of file provenance. The caller receives no task or factory handle.
 
 The header-only reply echoes the opcode and transaction ID. Zero means the loader started the child and init bound its mailbox. It does not indicate program completion. Invalid requests, invalid images, exhausted child slots and construction failures return `ABI_ERR_INVALID_OPERATION`. Init releases incoming handles even on failure. As with other coordinator replies, a full or closed mailbox can lose the reply. A timeout leaves the launch outcome unknown, so the caller should avoid automatic retries.
 
 ### Executable loading
 The kernel loads only init, once, from a fixed-layout non-ELF boot image. Init finds the ELF loader in the initrd and bootstraps it using `lib/elf`, then transfers its TaskFactory capability to the service.
 
-For each subsequent image, init sends the loader an image VMO, its exact byte size, and its name. The loader starts a worker thread that parses ELF, prepares private mappings in a dormant container, and starts the child through the construction syscalls. The reply returns the task handle and parent bootstrap endpoint to init. The child therefore reaches the coordinator through its original bootstrap endpoint, even though a loader worker performed construction.
+For each subsequent image, init sends the loader an image VMO, its exact byte size, and its name. The loader starts a worker thread that parses ELF, prepares private mappings in a dormant container, and starts the child through the construction syscalls. The reply returns the task handle and parent bootstrap endpoint to init. Init keeps that endpoint for bootstrap services and hands it to the startup sender for ordinary programs.
 
 The loader is available before other bootstrap images or subsequent IMAGE messages are processed. Applications receive no construction authority. Routine loading errors return failure; an unexpected worker fault ends the loader service so its task-owned temporary resources are reclaimed. Restart remains part of future supervision policy. See [[Executable Loading]].
 
@@ -91,7 +101,7 @@ The kernel leaves envelopes in transit opaque. It originates INITRD as init's pa
 ## Names and Connections
 Init indexes the embedded manifests in `bootstrap/*.elf` while the initrd is mapped. The **boot catalog** matches exact provider names. The configured phases still choose what starts. Init rejects ambiguous declarations, required cycles, missing required versions and dependencies that would start too late. Optional services do not constrain phase order. Providers marked `on-launch` or `on-demand` can remain installed outside the schedule. Init does not start them automatically yet.
 
-Each configured child gets local aliases copied from its manifest, bounded by the coordinator's 31-byte name limit. Only the copied names and references to the parsed configuration survive as active bindings after init releases the archive. Init supplies `com.archipelago.executable.run` through its existing **LAUNCH** endpoint. The private ELF loader remains a separate task.
+Each configured child gets local aliases copied from its manifest, bounded by the coordinator's 31-byte name limit. Only the copied names and references to the parsed configuration survive as active bindings after init releases the archive. The executor declares `com.archipelago.executable.run` in its boot manifest and receives its own registry publication. The private ELF loader remains a separate task.
 
 **QUERY** takes a local alias as its payload and returns a status with the same transaction ID and no handles. A live target returns zero. An undeclared alias returns `ABI_ERR_RIGHTS_VIOLATION`, a missing version returns `ABI_ERR_NOT_FOUND`, and an installed provider without a current registration returns `ABI_ERR_UNAVAILABLE`. The query reports discovery only. It grants no operation rights.
 
@@ -104,7 +114,7 @@ The coordinator mints a fresh channel pair, replies to the client with one end, 
 Every client gets a private channel: per-client hangup, per-client flow control, and -- later -- per-client rights, since the coordinator can restrict either end before handing it over.
 A server's event loop learns of new clients as messages on the mailbox it already watches, and binds each arriving channel to its [[IPC Primitives#Ports|port]].
 
-For a declared alias, **CONNECT** uses the selected provider's current registration and fails immediately if absent. The built-in launch endpoint accepts LAUNCH directly. The self-test queries `run` and `storage`, then connects to `storage` to read a file through `com.archipelago.files.v1`. This bootstrap protocol does not yet construct application RegistryViews.
+For a declared alias, **CONNECT** uses the selected provider's current registration and fails immediately if absent. The executor supports bootstrap **QUERY** and accepts application requests through the registry. The self-test queries `run` and `storage`, then connects to `storage` to read a file through `com.archipelago.files.v1`. The executor constructs application RegistryViews separately.
 
 A legacy connect for an undeclared name nobody has registered parks until the name appears; the txid makes the late reply unambiguous.
 Boot ordering therefore does not matter -- a client may connect before its server has started.

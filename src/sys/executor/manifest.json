@@ -1,3 +1,5 @@
 {
-    "requires": {"files": "com.archipelago.files.v1"}
+    "requires": {"files": "com.archipelago.files.v1"},
+    "provides": ["com.archipelago.executable.run"],
+    "activation": "boot"
 }

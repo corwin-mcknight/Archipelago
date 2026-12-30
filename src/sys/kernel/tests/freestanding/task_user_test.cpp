@@ -438,6 +438,137 @@ KTEST_CASE(userspace_shell_interactive) {
     KTEST_EXPECT_TRUE(task_kill(coordinator).is_ok());
 }
 
+// Check prompt recovery and stream routing after application and launch failures.
+KTEST_CASE(userspace_shell_foreground) {
+    using kernel::obj::Socket;
+    ConsoleStreams streams;
+    KTEST_UNWRAP(coordinator, launch_coordinator(&streams));
+    constexpr char commands[] =
+        "pwd\rpwd extra\rmissing\r/boot/hello.txt\r"
+        "/boot/tests/unavailable\r/boot/tests/denied\r/boot/tests/foreground arguments first second\r"
+        "/boot/tests/foreground fault\r/boot/bin/pwd\rexit\r";
+    auto wrote = streams.input->write(commands, sizeof(commands) - 1);
+    KTEST_REQUIRE_TRUE(wrote.is_ok());
+    KTEST_REQUIRE_EQUAL(wrote.unwrap(), sizeof(commands) - 1);
+    streams.input.reset();
+    for (int i = 0; i < 3000 && !(streams.output->signals() & Socket::SIGNAL_PEER_CLOSED); ++i) { sleep_ticks(1); }
+    KTEST_REQUIRE_TRUE(streams.output->signals() & Socket::SIGNAL_PEER_CLOSED);
+    char bytes[1024];
+    auto out = streams.output->read(bytes, sizeof(bytes));
+    KTEST_REQUIRE_TRUE(out.is_ok());
+    ktl::string_view text(bytes, out.unwrap());
+    constexpr char expected[] =
+        "archipelago> pwd\n/\narchipelago> pwd extra\nshell: program exited 1\n"
+        "archipelago> missing\nshell: executable not found\n"
+        "archipelago> /boot/hello.txt\nshell: invalid executable\n"
+        "archipelago> /boot/tests/unavailable\nshell: missing service\n"
+        "archipelago> /boot/tests/denied\nshell: launch denied\n"
+        "archipelago> /boot/tests/foreground arguments first second\narguments ok\n"
+        "archipelago> /boot/tests/foreground fault\nshell: program faulted\n"
+        "archipelago> /boot/bin/pwd\n/\narchipelago> exit\n";
+    KTEST_EXPECT_TRUE(text.size() >= sizeof(expected) - 1 &&
+                      text.substr(text.size() - (sizeof(expected) - 1)) == expected);
+    auto diagnostic = streams.error->read(bytes, sizeof(bytes));
+    KTEST_REQUIRE_TRUE(diagnostic.is_ok());
+    KTEST_EXPECT_TRUE(ktl::string_view(bytes, diagnostic.unwrap()) == "pwd: expected no arguments\n");
+    KTEST_EXPECT_FALSE(find_task_named("app:pwd"));
+    KTEST_EXPECT_TRUE(task_kill(coordinator).is_ok());
+}
+
+// Run more commands than the namespace daemon has endpoint slots. Each RUN
+// must return its temporary directory and loader resources for the next one.
+KTEST_CASE(userspace_shell_repeated_launch) {
+    using kernel::obj::Socket;
+    ConsoleStreams streams;
+    KTEST_UNWRAP(coordinator, launch_coordinator(&streams));
+    constexpr size_t commands = 72;
+    constexpr char input[]    = "pwd\r";
+    for (size_t i = 0; i < commands; ++i) {
+        KTEST_UNWRAP(written, streams.input->write(input, sizeof(input) - 1));
+        KTEST_REQUIRE_EQUAL(written, sizeof(input) - 1);
+    }
+    streams.input.reset();
+    for (int i = 0; i < 6000 && !(streams.output->signals() & Socket::SIGNAL_PEER_CLOSED); ++i) { sleep_ticks(1); }
+    KTEST_REQUIRE_TRUE(streams.output->signals() & Socket::SIGNAL_PEER_CLOSED);
+    char output[2048];
+    KTEST_UNWRAP(size, streams.output->read(output, sizeof(output)));
+    ktl::string_view text(output, size);
+    size_t completed = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text.substr(i).starts_with("archipelago> pwd\n/\n")) { ++completed; }
+    }
+    KTEST_EXPECT_EQUAL(completed, commands);
+    KTEST_EXPECT_TRUE(task_kill(coordinator).is_ok());
+}
+
+// Alter only a unique fixture string in this guest's copy of the archive.
+// The installed image stays intact and ELF/manifest decoding stays in userspace.
+KTEST_CASE(userspace_application_invalid_manifest) {
+    using kernel::obj::Socket;
+    auto* module = kernel::boot::find_module("initrd");
+    KTEST_REQUIRE_TRUE(module && module->data);
+    auto* archive = const_cast<char*>(static_cast<const char*>(module->data));
+    ktl::string_view bytes(archive, module->size);
+    size_t replaced = 0;
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        if (bytes[i] == 'F' && bytes.substr(i).starts_with("Foreground fixture")) {
+            archive[i] = '\0';
+            ++replaced;
+        }
+    }
+    KTEST_REQUIRE_EQUAL(replaced, 1u);
+    ConsoleStreams streams;
+    KTEST_UNWRAP(coordinator, launch_coordinator(&streams));
+    constexpr char command[] = "/boot/tests/foreground\rpwd\rexit\r";
+    KTEST_UNWRAP(written, streams.input->write(command, sizeof(command) - 1));
+    KTEST_REQUIRE_EQUAL(written, sizeof(command) - 1);
+    streams.input.reset();
+    for (int i = 0; i < 2000 && !(streams.output->signals() & Socket::SIGNAL_PEER_CLOSED); ++i) { sleep_ticks(1); }
+    KTEST_REQUIRE_TRUE(streams.output->signals() & Socket::SIGNAL_PEER_CLOSED);
+    char output[512];
+    KTEST_UNWRAP(count, streams.output->read(output, sizeof(output)));
+    constexpr char suffix[] = "shell: invalid manifest\narchipelago> pwd\n/\narchipelago> exit\n";
+    KTEST_EXPECT_TRUE(count >= sizeof(suffix) - 1 &&
+                      ktl::string_view(output, count).substr(count - (sizeof(suffix) - 1)) == suffix);
+    KTEST_EXPECT_TRUE(task_kill(coordinator).is_ok());
+}
+
+// Wait for the application's own ready marker, then release it only after both
+// the shell and the executor are gone. Its stream ends and task remain usable.
+KTEST_CASE(userspace_application_outlives_launcher) {
+    using kernel::obj::Socket;
+    ConsoleStreams streams;
+    KTEST_UNWRAP(coordinator, launch_coordinator(&streams));
+    constexpr char command[] = "/boot/tests/foreground wait\r";
+    KTEST_UNWRAP(written, streams.input->write(command, sizeof(command) - 1));
+    KTEST_REQUIRE_EQUAL(written, sizeof(command) - 1);
+    for (int i = 0; i < 2000 && !(streams.error->signals() & Socket::SIGNAL_READABLE); ++i) { sleep_ticks(1); }
+    char bytes[512];
+    KTEST_UNWRAP(ready, streams.error->read(bytes, sizeof(bytes)));
+    KTEST_REQUIRE_TRUE(ktl::string_view(bytes, ready) == "ready\n");
+    auto child = find_task_named("app:foreground");
+    KTEST_REQUIRE_TRUE(child);
+    const char* owners[] = {"shell", "executor"};
+    for (auto name : owners) {
+        auto owner = find_task_named(name);
+        KTEST_REQUIRE_TRUE(owner);
+        KTEST_REQUIRE_TRUE(task_kill(owner).is_ok());
+        for (int i = 0; i < 2000 && owner->state() != task_state::TERMINATED; ++i) { sleep_ticks(1); }
+        KTEST_REQUIRE_TRUE(owner->state() == task_state::TERMINATED);
+    }
+    KTEST_REQUIRE_TRUE(child->state() == task_state::RUNNING);
+    KTEST_UNWRAP(released, streams.input->write("x", 1));
+    KTEST_REQUIRE_EQUAL(released, 1u);
+    for (int i = 0; i < 2000 && child->state() != task_state::TERMINATED; ++i) { sleep_ticks(1); }
+    KTEST_REQUIRE_TRUE(child->state() == task_state::TERMINATED);
+    KTEST_EXPECT_EQUAL(child->exit_code(), uint64_t{37});
+    KTEST_UNWRAP(output, streams.output->read(bytes, sizeof(bytes)));
+    constexpr char suffix[] = "finished\n";
+    KTEST_EXPECT_TRUE(output >= sizeof(suffix) - 1 &&
+                      ktl::string_view(bytes, output).substr(output - (sizeof(suffix) - 1)) == suffix);
+    KTEST_EXPECT_TRUE(task_kill(coordinator).is_ok());
+}
+
 // Observe real command output without making the kernel parse the archive or ELF.
 // Other boot clients can log between any two shell lines.
 KTEST_CASE(userspace_shell_batch) {
@@ -445,8 +576,12 @@ KTEST_CASE(userspace_shell_batch) {
     auto launched = launch_coordinator();
     KTEST_REQUIRE_TRUE(launched.is_ok());
     auto coordinator                      = launched.unwrap();
-    constexpr ktl::string_view expected[] = {"shell: reading /boot/etc/shell.rc", "shell.elf", "shell: not found",
-                                             "Archipelago file service", "shell: batch complete"};
+    constexpr ktl::string_view expected[] = {"shell: reading /boot/etc/shell.rc",
+                                             "shell.elf",
+                                             "shell: not found",
+                                             "/",
+                                             "Archipelago file service",
+                                             "shell: batch complete"};
     constexpr size_t count                = sizeof(expected) / sizeof(expected[0]);
     size_t seen                           = 0;
     for (int i = 0; i < 500 && seen < count; ++i) {

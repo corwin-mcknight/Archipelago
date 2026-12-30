@@ -79,7 +79,13 @@ KTEST_CASE(catalog_resolves_exact_alias_and_live_state) {
     KTEST_EXPECT_TRUE(found.status == Status::READY && found.program == &files);
     auto denied = catalog.lookup(client, "private");
     KTEST_EXPECT_TRUE(denied.status == Status::DENIED && !denied.program);
-    KTEST_EXPECT_TRUE(catalog.lookup(client, "run").status == Status::READY);
+    KTEST_EXPECT_TRUE(catalog.lookup(client, "run").status == Status::MISSING);
+    auto& worker = catalog.programs[catalog.count++];
+    worker.name  = "executor";
+    declare(worker.manifest, Field::PROVIDER, "com.archipelago.executable.run");
+    KTEST_EXPECT_TRUE(catalog.lookup(client, "run").status == Status::OFFLINE);
+    worker.ready = true;
+    KTEST_EXPECT_TRUE(catalog.lookup(client, "run").program == &worker);
     files.ready = false;
     KTEST_EXPECT_TRUE(catalog.lookup(client, "storage").status == Status::OFFLINE);
 }

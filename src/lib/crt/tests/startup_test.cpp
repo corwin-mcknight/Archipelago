@@ -1,7 +1,36 @@
+#include <elf/run.h>
 #include <kernel/testing/testing.h>
 #include <startup.h>
 
 KTEST_MODULE("userspace/startup");
+
+KTEST_CASE(executor_accepts_only_directory_streams_and_string_inputs) {
+    startup packet;
+    startup_init(&packet);
+    auto& record = packet.record;
+    auto accepts = [&] { return executor::valid_inputs(record, record.size, record.handle_count); };
+    KTEST_EXPECT_FALSE(accepts());
+    KTEST_REQUIRE_TRUE(startup_directory(&packet, "/", 5));
+    KTEST_REQUIRE_TRUE(startup_add_string(&packet, "a"));
+    KTEST_EXPECT_TRUE(accepts());
+    KTEST_EXPECT_FALSE(executor::valid_inputs(record, record.size, record.handle_count + 1));
+    KTEST_EXPECT_FALSE(executor::valid_inputs(record, record.size - 1, record.handle_count));
+    KTEST_REQUIRE_TRUE(startup_attach(&packet, &record.input, 6));
+    KTEST_REQUIRE_TRUE(startup_attach(&packet, &record.output, 7));
+    KTEST_REQUIRE_TRUE(startup_attach(&packet, &record.diagnostic, 8));
+    KTEST_EXPECT_TRUE(accepts());
+    startup_init(&packet);
+    KTEST_REQUIRE_TRUE(startup_directory(&packet, "/boot", 9));
+    const auto directory = packet;
+    KTEST_REQUIRE_TRUE(startup_attach(&packet, &record.view, 10));
+    KTEST_EXPECT_FALSE(accepts());
+    packet = directory;
+    KTEST_REQUIRE_TRUE(startup_add_argument(&packet, 10));
+    KTEST_EXPECT_FALSE(accepts());
+    packet = directory;
+    KTEST_REQUIRE_TRUE(startup_endow(&packet, "extra", 10));
+    KTEST_EXPECT_FALSE(accepts());
+}
 
 KTEST_CASE(startup_mixed_values_survive_transport) {
     startup s;

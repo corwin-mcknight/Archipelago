@@ -1,19 +1,21 @@
 #include <abi/message.h>
 #include <abi/syscall.h>
+#include <elf/run.h>
 #include <fileservice/protocol.h>
 #include <streams.h>
 #include <sys.h>
 
 namespace {
 using namespace fileservice;
-constexpr size_t HEADER  = sizeof(abi_message_header);
+constexpr size_t HEADER = sizeof(abi_message_header);
+static_assert(executor::MAX_PATH == MAX_PATH_BYTES + 1);
 constexpr size_t HANDLES = MESSAGE_BYTES;
 constexpr uint32_t CHUNK = MESSAGE_BYTES - HEADER;
 
 struct Endpoint {
     uint64_t handle = UINT64_MAX;
     ~Endpoint() {
-        if (handle != UINT64_MAX) { (void)sys_handle_close(handle); }
+        if (!sys_is_error(handle)) { (void)sys_handle_close(handle); }
     }
 };
 
@@ -182,6 +184,99 @@ Result write_line(uint64_t root, char* path, const char* text, bool create) {
     return result == Result::OK && size != HEADER ? Result::FATAL : result;
 }
 
+uint64_t shell_view;
+
+struct Arguments {
+    startup packet;
+    Arguments() { startup_init(&packet); }
+    ~Arguments() { startup_close(&packet); }
+};
+
+Result launch_error(executor::Status status) {
+    switch (status) {
+        case executor::Status::MISSING: return error("shell: executable not found\n");
+        case executor::Status::INVALID_PATH: return error("shell: invalid path\n");
+        case executor::Status::DENIED: return error("shell: launch denied\n");
+        case executor::Status::INVALID_ELF: return error("shell: invalid executable\n");
+        case executor::Status::INVALID_MANIFEST: return error("shell: invalid manifest\n");
+        case executor::Status::MISSING_SERVICE: return error("shell: missing service\n");
+        default: return error("shell: launch failed\n");
+    }
+}
+
+Result wait_foreground(uint64_t task) {
+    constexpr uint64_t rights = ABI_RIGHT_READ | ABI_RIGHT_WRITE | ABI_RIGHT_WAIT;
+    if ((sys_obj_info(task) >> 32) != rights) { return error("shell: invalid task handle\n"); }
+    SysTaskResult result{};
+    if (sys_is_error(sys_object_wait(task, ABI_TASK_SIGNAL_TERMINATED, 0)) || sys_task_result(task, &result)) {
+        return error("shell: cannot observe program\n");
+    }
+    if (result.cause == ABI_TASK_EXIT_KILLED) { return error("shell: program stopped\n"); }
+    if (result.cause != ABI_TASK_EXIT_EXITED) { return error("shell: program faulted\n"); }
+    if (!result.status) { return Result::OK; }
+    char number[12];
+    size_t pos    = sizeof(number);
+    number[--pos] = 0;
+    number[--pos] = '\n';
+    while (result.status) {
+        number[--pos] = static_cast<char>('0' + result.status % 10);
+        result.status /= 10;
+    }
+    if (error("shell: program exited ") == Result::FATAL) { return Result::FATAL; }
+    return error(number + pos);
+}
+
+Result external(const char* command, char* line) {
+    char path[executor::MAX_PATH];
+    size_t length = 0;
+    if (*command != '/') {
+        constexpr char search[] = "/boot/bin/";
+        for (size_t i = 0; i < sizeof(search) - 1; ++i) { path[length++] = search[i]; }
+    }
+    for (auto* p = command; *p; ++p) {
+        if (length == sizeof(path) || (*command != '/' && *p == '/')) { return error("shell: invalid path\n"); }
+        path[length++] = *p;
+    }
+    if (!executor::absolute(path, length)) { return error("shell: invalid path\n"); }
+    Arguments args;
+    auto& packet = args.packet;
+    while (*line) {
+        if (!startup_add_string(&packet, token(line))) { return error("shell: too many arguments\n"); }
+    }
+    Endpoint directory{sys_registry_acquire(shell_view, "files")};
+    if (sys_is_error(directory.handle) || !startup_directory(&packet, "/", directory.handle)) {
+        return error("shell: cannot share directory\n");
+    }
+    directory.handle = STARTUP_NONE;
+    if (!streams::share(packet)) { return error("shell: cannot share streams\n"); }
+    Endpoint client{sys_registry_acquire(shell_view, "run")};
+    if (sys_is_error(client.handle)) { return error("shell: executor unavailable\n"); }
+    const abi_message_header header{executor::RUN, 0, 1};
+    const auto& r = packet.record;
+    sys_copy_out(0, &header, HEADER);
+    sys_copy_out(HEADER, &r, r.size);
+    sys_copy_out(HEADER + r.size, path, length);
+    sys_copy_out(executor::CARGO, packet.handles, r.handle_count * sizeof(uint64_t));
+    if (sys_channel_send(client.handle, 0, HEADER + r.size + length, executor::CARGO, r.handle_count)) {
+        return error("shell: launch failed\n");
+    }
+    packet.record.handle_count = 0;  // The request owns the moved copies.
+    auto ready = sys_object_wait(client.handle, ABI_CHANNEL_SIGNAL_READABLE | ABI_CHANNEL_SIGNAL_PEER_CLOSED,
+                                 STARTUP_TIMEOUT_NS);
+    if (sys_is_error(ready) || !(ready & ABI_CHANNEL_SIGNAL_READABLE)) { return error("shell: launch unavailable\n"); }
+    auto got = sys_channel_recv(client.handle, 0, HEADER, HANDLES, 1);
+    if (sys_is_error(got)) { return error("shell: launch failed\n"); }
+    auto reply = field<abi_message_header>(0);
+    if (static_cast<uint32_t>(got) != HEADER || reply.opcode != header.opcode || reply.txid != header.txid ||
+        (got >> 32) != (reply.status ? 0u : 1u)) {
+        sys_close_arrived(got, HANDLES);
+        return error("shell: invalid launch reply\n");
+    }
+    if (reply.status) { return launch_error(static_cast<executor::Status>(reply.status)); }
+    Endpoint task{field<uint64_t>(HANDLES)};
+    return wait_foreground(task.handle);
+}
+
 Result execute(uint64_t root, char* line) {
     char* command = token(line);
     if (!*command) { return Result::OK; }
@@ -192,6 +287,8 @@ Result execute(uint64_t root, char* line) {
                    "cat /path           Print a file\n"
                    "write /path text    Create a file with one line\n"
                    "append /path text   Add a line to an existing file\n"
+                   "pwd                 Print the current directory\n"
+                   "name [arguments]    Run a program from /boot/bin or an absolute path\n"
                    "exit                Leave the shell\n")
                    ? Result::OK
                    : Result::FATAL;
@@ -201,7 +298,7 @@ Result execute(uint64_t root, char* line) {
         return write_line(root, path, line, same(command, "write"));
     }
     const bool ls = same(command, "ls");
-    if (!ls && !same(command, "cat")) { return error("shell: unknown command, try help\n"); }
+    if (!ls && !same(command, "cat")) { return external(command, line); }
     if (ls && !*line) { return list(root); }
     if (*line != '/') { return error("shell: expected absolute path\n"); }
     Endpoint node;
@@ -315,6 +412,7 @@ bool run(uint64_t root, uint64_t script) {
 }  // namespace
 
 int shell_main(const startup* packet) {
+    shell_view      = startup_handle(packet, packet->record.view);
     const auto root = startup_handle(packet, packet->record.directory);
     const auto* cwd = packet->record.text + packet->record.cwd.offset;
     if (!same(cwd, "/")) { return 1; }

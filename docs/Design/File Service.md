@@ -50,7 +50,7 @@ A `READ_DIR` cursor of zero starts a listing. Entries sort by filename bytes. Ea
 
 **SNAPSHOT** requires the same byte-read authority as READ. It returns `ACCESS_DENIED` without that right and `WRONG_KIND` for archive directories. RAM nodes can have both bytes and children, including the public root. The provider copies the bytes as it processes the request, starting at VMO offset zero. It unmaps the writable view and restricts the handle to `ABI_RIGHT_READ` before queuing the reply. The final page has zero padding. Empty files return one zeroed page with logical length zero. Failure to create, map or restrict the snapshot returns `RESOURCE_EXHAUSTED` without a handle.
 
-The recipient owns the VMO independently of the original file. Later writes and endpoint closure leave its bytes unchanged. Today a client can transfer the handle and exact byte count in a [[Service Coordination#Launching a file snapshot|LAUNCH request]] to init. File providers do not parse ELF or confer execution authority. Under [Application Execution](Application%20Execution.md), the executor acquires the snapshot internally from an absolute path.
+The recipient owns the VMO independently of the original file. Later writes and endpoint closure leave its bytes unchanged. The [executor](Service%20Coordination.md#running-a-foreground-program) opens an absolute path and uses the same snapshot for manifest resolution and loading. The [bootstrap self-test](Service%20Coordination.md#bootstrap-snapshot-launch) still passes an image and exact byte count directly to init. File providers do not parse ELF or confer execution authority.
 
 ## Scoped file acquisition
 

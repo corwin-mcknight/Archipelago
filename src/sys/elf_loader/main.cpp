@@ -16,6 +16,7 @@ struct Work {
     uint64_t factory;
     uint64_t image;
     uint64_t image_size;
+    uint64_t profile = UINT64_MAX;
     uint64_t status;
     uint64_t handles[2];
     size_t name_size;
@@ -30,11 +31,9 @@ extern "C" void loader_worker_entry();
 extern "C" [[noreturn]] void loader_worker(char* ipc, size_t, Work* work) {
     // The CRT's default IPC pointer belongs to the main thread. Workers use their own entry
     // arguments explicitly; all wrappers below only marshal registers, without shared staging.
-    work->status =
-        elf::spawn(work->factory, work->image, work->image_size, work->name, work->name_size, HANDLES_AT, ipc);
-    if (!sys_is_error(work->status)) {
-        __builtin_memcpy(work->handles, ipc + HANDLES_AT, sizeof(work->handles));
-    }
+    work->status = elf::spawn(work->factory, work->image, work->image_size, work->name, work->name_size, HANDLES_AT,
+                              ipc, work->profile);
+    if (!sys_is_error(work->status)) { __builtin_memcpy(work->handles, ipc + HANDLES_AT, sizeof(work->handles)); }
     __atomic_store_n(&work->completed, true, __ATOMIC_RELEASE);
     sys_thread_exit();
 }
@@ -104,9 +103,7 @@ uint64_t send_reply(abi_message_header header, const Work& work) {
     sys_copy_out(HANDLES_AT, work.handles, count * sizeof(uint64_t));
     uint64_t sent = sys_channel_send(ABI_BOOTSTRAP_HANDLE, 0, sizeof(header), HANDLES_AT, count);
     if (count && !sys_is_error(keeper)) {
-        if (sys_is_error(sent)) {
-            (void)sys_task_kill(keeper);
-        }
+        if (sys_is_error(sent)) { (void)sys_task_kill(keeper); }
         (void)sys_handle_close(keeper);
     }
 
@@ -120,9 +117,7 @@ uint64_t receive() { return elf::receive(ABI_BOOTSTRAP_HANDLE, MESSAGE_AT, 256, 
 extern "C" int main() {
     // Bootstrap provides this task, its initial thread, and the worker thread factory.
     uint64_t bootstrap = receive();
-    if (sys_is_error(bootstrap) || (bootstrap >> 32) != 3) {
-        return 1;
-    }
+    if (sys_is_error(bootstrap) || (bootstrap >> 32) != 3) { return 1; }
 
     sys_copy_in(&self_task, HANDLES_AT, sizeof(self_task));
     sys_copy_in(&thread_factory, HANDLES_AT + 2 * sizeof(uint64_t), sizeof(thread_factory));
@@ -147,19 +142,18 @@ extern "C" int main() {
 
     for (;;) {
         uint64_t received = receive();
-        if (sys_is_error(received)) {
-            return 0;
-        }
+        if (sys_is_error(received)) { return 0; }
 
         size_t size                          = received & 0xffffffff;
         constexpr size_t REQUEST_PREFIX_SIZE = sizeof(abi_message_header) + sizeof(abi_image_payload);
-        if ((received >> 32) != 1 || size <= REQUEST_PREFIX_SIZE || size > REQUEST_PREFIX_SIZE + ABI_COORD_NAME_MAX) {
+        if (size <= REQUEST_PREFIX_SIZE || size > REQUEST_PREFIX_SIZE + ABI_COORD_NAME_MAX) {
             sys_close_arrived(received, HANDLES_AT);
             continue;
         }
 
         sys_copy_in(&header, MESSAGE_AT, sizeof(header));
-        if (header.opcode != ELF_LOADER_LOAD) {
+        const bool profiled = header.opcode == ELF_LOADER_LOAD_PROFILE;
+        if ((!profiled && header.opcode != ELF_LOADER_LOAD) || (received >> 32) != (profiled ? 2u : 1u)) {
             sys_close_arrived(received, HANDLES_AT);
             continue;
         }
@@ -167,6 +161,7 @@ extern "C" int main() {
         Work work{};
         work.factory = factory;
         sys_copy_in(&work.image, HANDLES_AT, sizeof(work.image));
+        if (profiled) { sys_copy_in(&work.profile, HANDLES_AT + sizeof(work.image), sizeof(work.profile)); }
 
         abi_image_payload payload;
         sys_copy_in(&payload, MESSAGE_AT + sizeof(header), sizeof(payload));
@@ -176,17 +171,14 @@ extern "C" int main() {
 
         bool healthy = execute(work);
         (void)sys_handle_close(work.image);
+        if (profiled) { (void)sys_handle_close(work.profile); }
 
         uint64_t sent = send_reply(header, work);
-        if (sys_is_error(sent)) {
-            return 3;
-        }
+        if (sys_is_error(sent)) { return 3; }
 
         // A faulted worker may have died between acquiring a task-wide handle/mapping and
         // recording it. Terminating the service reclaims those resources as well as its pending
         // construction. Loader restart/supervision is a separate coordinator policy.
-        if (!healthy) {
-            return 4;
-        }
+        if (!healthy) { return 4; }
     }
 }
