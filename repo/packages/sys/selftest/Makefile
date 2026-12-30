@@ -17,7 +17,7 @@ pkg_build:
 
 pkg_install:
 	mkdir -p $(D)/usr/share/initrd/bootstrap
-	cp $(OBJ_DIR)/$(PN).elf $(D)/usr/share/initrd/bootstrap/$(PN).elf
+	$(call install_program,$(PN).elf,bootstrap/$(PN).elf,manifest.json)
 	cp $(OBJ_DIR)/writer.elf $(D)/usr/share/initrd/bootstrap/writer.elf
 	cp $(OBJ_DIR)/slow/slow.elf $(OBJ_DIR)/silent/silent.elf $(OBJ_DIR)/early/early.elf $(D)/usr/share/initrd/bootstrap/
 	$(call install_program,probe.elf,bin/probe,probe/manifest.json)

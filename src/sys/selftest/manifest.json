@@ -1,0 +1,7 @@
+{
+    "optional": {"future": "com.archipelago.files.v99"},
+    "requires": {
+        "storage": "com.archipelago.files.v1",
+        "run": "com.archipelago.executable.run"
+    }
+}

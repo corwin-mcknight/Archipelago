@@ -1,0 +1,4 @@
+{
+    "provides": ["com.archipelago.files.v1"],
+    "activation": "boot"
+}

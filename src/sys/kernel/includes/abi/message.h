@@ -75,6 +75,8 @@ static_assert(offsetof(abi_message_header, txid) == 8, "txid is the envelope's s
 #define ABI_COORD_OP_STDIO 7u
 // Unsolicited, header only, no handles. Origin is the configured member's private mailbox.
 #define ABI_COORD_OP_READY 8u
+// QUERY takes a local manifest alias. The reply carries only status, never a handle.
+#define ABI_COORD_OP_QUERY 9u
 
 // The bound on coordinator names, shared so every program sizes its buffers from one place.
 #define ABI_COORD_NAME_MAX 31u
@@ -96,6 +98,7 @@ constexpr uint32_t COORD_OP_CONNECT    = ABI_COORD_OP_CONNECT;
 constexpr uint32_t COORD_OP_CONNECTION = ABI_COORD_OP_CONNECTION;
 constexpr uint32_t COORD_OP_INITRD     = ABI_COORD_OP_INITRD;
 constexpr uint32_t COORD_OP_LAUNCH     = ABI_COORD_OP_LAUNCH;
+constexpr uint32_t COORD_OP_QUERY      = ABI_COORD_OP_QUERY;
 constexpr uint32_t COORD_OP_STDIO      = ABI_COORD_OP_STDIO;
 
 }  // namespace abi::message

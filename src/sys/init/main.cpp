@@ -10,6 +10,7 @@
 #include <sys.h>
 
 #include "bootstrap.h"
+#include "catalog.h"
 
 // The coordinator: the one task the kernel launches, and both process manager and service broker
 // for everything else (docs/Design/Service Coordination.md). The kernel mails it one opaque
@@ -17,7 +18,7 @@
 // serves the coordinator protocol on their mailboxes: REGISTER claims a name, CONNECT asks for
 // one and receives an end of a freshly minted channel pair, the registrant receiving the other
 // end as a CONNECTION message. Connects for absent names park until the name appears. Policy is
-// open -- any child may claim any free name, every request is logged -- and the enforcement
+// open for unreserved legacy names. Configured boot services register during startup. The enforcement
 // point, not the rules, is what this program establishes: every request arrives on a mailbox
 // whose owner the coordinator spawned itself.
 
@@ -40,7 +41,15 @@ constexpr size_t MAX_REGISTRATIONS = 8;
 constexpr size_t MAX_PENDING       = 8;
 constexpr size_t NAME_CAP          = ABI_COORD_NAME_MAX;
 
+struct Binding {
+    char alias[NAME_CAP];
+    size_t length;
+    const bootstrap::Member* target;  // Owned by the parsed configuration, independent of the archive.
+    int64_t status;
+};
 struct child_slot {
+    Binding bindings[elf::Manifest::MAX_RECORDS];
+    size_t binding_count;
     bool used;
     uint64_t task;
     uint64_t mailbox;
@@ -73,6 +82,12 @@ uint64_t g_load_txid      = 0;
 uint64_t g_ram_root       = UINT64_MAX;
 uint64_t g_initrd_root    = UINT64_MAX;
 static_assert(initrd::BOOTSTRAP_NAME_MAX == NAME_CAP);
+
+size_t name_length(const char* name) {
+    size_t n = 0;
+    while (name[n]) { ++n; }
+    return n;
+}
 
 bool name_equal(const char* a, size_t a_len, const char* b, size_t b_len) {
     if (a_len != b_len) { return false; }
@@ -255,10 +270,11 @@ bool spawn_image(uint64_t vmo, uint64_t image_size, const char* name, size_t nam
 
     uint64_t handles[2];
     sys_copy_in(handles, SPAWN_AT, sizeof(handles));
-    g_children[slot].used     = true;
-    g_children[slot].task     = handles[0];
-    g_children[slot].mailbox  = handles[1];
-    g_children[slot].name_len = name_len;
+    g_children[slot].binding_count = 0;
+    g_children[slot].used          = true;
+    g_children[slot].task          = handles[0];
+    g_children[slot].mailbox       = handles[1];
+    g_children[slot].name_len      = name_len;
     for (size_t i = 0; i < name_len; i++) { g_children[slot].name[i] = name[i]; }
 
     if (sys_is_error(sys_port_bind(g_port, g_children[slot].mailbox, KEY_CHILD_BASE + slot,
@@ -340,6 +356,7 @@ struct Image {
 };
 struct Boot {
     bootstrap::Configuration config;
+    bootstrap::Catalog catalog;
     Image installed[MAX_BOOTSTRAP + 1];
     size_t count;
     const Image* selected[MAX_BOOTSTRAP + 1];
@@ -394,9 +411,15 @@ bool read_configuration(const void* bytes, size_t size) {
             sys_print("coord: INVALID INITRD BOOTSTRAP SET\n");
             return false;
         }
-        auto& image = boot.installed[boot.count++];
-        image.data  = entry.data;
-        image.size  = entry.size;
+        auto& image   = boot.installed[boot.count++];
+        image.data    = entry.data;
+        image.size    = entry.size;
+        auto& program = boot.catalog.programs[boot.catalog.count++];
+        program.name  = image.name;
+        if (!elf::parse_manifest(image.data, image.size, program.manifest)) {
+            sys_print("coord: invalid bootstrap manifest\n");
+            return false;
+        }
     }
     if (!boot.config.parse(config, length)) {
         size_t at = sys_stage(0, "coord: invalid etc/bootstrap.conf line ");
@@ -424,6 +447,10 @@ bool read_configuration(const void* bytes, size_t size) {
                 }
             }
         }
+    }
+    if (auto* error = boot.catalog.validate(boot.config)) {
+        log_name("coord: ", error, name_length(error));
+        return false;
     }
     return true;
 }
@@ -472,13 +499,41 @@ bool endow_provider(size_t slot, uint64_t& retained_root, uint64_t& namespace_ro
 uint64_t mailbox(size_t member) { return member == 0 ? g_loader_mailbox : g_children[boot.slots[member]].mailbox; }
 
 bool start_member(size_t i, uint64_t& archive, size_t size) {
-    const auto& spec  = boot.config.members[i];
-    const auto& image = *boot.selected[i];
-    auto handle       = copy_image(image.data, image.size);
+    const auto& spec     = boot.config.members[i];
+    const auto& image    = *boot.selected[i];
+    const auto& manifest = boot.catalog.programs[boot.selected[i] - boot.installed].manifest;
+    for (const auto& declaration : manifest) {
+        if (declaration.field != elf::Field::SERVICE) { continue; }
+        if (name_length(declaration.key) > NAME_CAP) { return failure(spec, "service alias too long"); }
+        auto result = boot.catalog.lookup(manifest, declaration.key);
+        if (result.status != bootstrap::Catalog::Status::READY) {
+            if (declaration.flags & elf::Declaration::OPTIONAL) { continue; }
+            return failure(spec, "required provider offline");
+        }
+        size_t at = sys_stage(0, "coord: resolved ");
+        at += sys_stage(at, declaration.key);
+        at += sys_stage(at, " -> ");
+        at += sys_stage(at, result.program ? result.program->name : "init");
+        at += sys_stage(at, "\n");
+        sys_write(0, at);
+    }
+    auto handle = copy_image(image.data, image.size);
     if (sys_is_error(handle)) { return false; }
     if (!i) { return start_loader(handle, image.size); }
     if (!spawn_image(handle, image.size, spec.name, spec.length, nullptr, &boot.slots[i])) { return false; }
-    const size_t slot  = boot.slots[i];
+    const size_t slot = boot.slots[i];
+    auto& child       = g_children[slot];
+    for (const auto& d : manifest) {
+        if (d.field != elf::Field::SERVICE) { continue; }
+        auto& binding  = child.bindings[child.binding_count++];
+        binding.length = name_length(d.key);
+        for (size_t j = 0; j < binding.length; ++j) { binding.alias[j] = d.key[j]; }
+        auto result    = boot.catalog.lookup(manifest, d.key);
+        binding.target = result.program ? boot.config.find(result.program->name) : nullptr;
+        binding.status = result.status == bootstrap::Catalog::Status::MISSING ? ABI_ERR_NOT_FOUND : ABI_ERR_UNAVAILABLE;
+        // The built-in executor accepts LAUNCH on the parent mailbox, never CONNECT.
+        if (!result.program && result.status == bootstrap::Catalog::Status::READY) { binding.status = 0; }
+    }
     const auto channel = mailbox(i);
     if (bootstrap::equal(spec.name, "initrd_fs")) {
         uint64_t moving = archive;
@@ -496,10 +551,14 @@ bool start_member(size_t i, uint64_t& archive, size_t size) {
 }
 
 bool wait_ready(size_t i) {
-    const auto& spec    = boot.config.members[i];
-    const bool provider = bootstrap::equal(spec.name, "ramfs") || bootstrap::equal(spec.name, "initrd_fs");
-    const auto channel  = mailbox(i);
-    bool registered     = false;
+    const auto& spec        = boot.config.members[i];
+    const bool provider     = bootstrap::equal(spec.name, "ramfs") || bootstrap::equal(spec.name, "initrd_fs");
+    const auto channel      = mailbox(i);
+    bool needs_registration = bootstrap::equal(spec.name, fileservice::NAME) || bootstrap::equal(spec.name, "echo");
+    for (const auto& d : boot.catalog.programs[boot.selected[i] - boot.installed].manifest) {
+        if (d.field == elf::Field::PROVIDER) { needs_registration = true; }
+    }
+    bool registered = false;
     for (;;) {
         const auto signal = sys_object_wait(channel, ABI_CHANNEL_SIGNAL_READABLE | ABI_CHANNEL_SIGNAL_PEER_CLOSED,
                                             fileservice::STARTUP_TIMEOUT_NS);
@@ -520,8 +579,7 @@ bool wait_ready(size_t i) {
         }
         const bool ready = provider ? (header.opcode == fileservice::PROVIDER_READY && header.txid == boot.slots[i] + 1)
                                     : (header.opcode == ABI_COORD_OP_READY && !header.txid);
-        if (!ready || got != sizeof(header) || header.status ||
-            (!registered && (bootstrap::equal(spec.name, fileservice::NAME) || bootstrap::equal(spec.name, "echo")))) {
+        if (!ready || got != sizeof(header) || header.status || (!registered && needs_registration)) {
             return failure(spec, "invalid READY");
         }
         log_name("coord: ready ", spec.name, spec.length);
@@ -543,6 +601,7 @@ bool bootstrap_archive(const void* bytes, size_t size, uint64_t& archive, bool i
         }
         for (size_t i = begin; i < pos; ++i) {
             if (!wait_ready(i)) { return false; }
+            boot.catalog.programs[boot.selected[i] - boot.installed].ready = true;
         }
         for (size_t i = 0; i < pos; ++i) {
             auto signals = sys_object_wait(mailbox(i), 0, 0);
@@ -696,7 +755,8 @@ void handle_child_message(size_t slot, uint64_t recv_result) {
     if (name_len > NAME_CAP) {
         // Over the ABI bound: refuse with a reply rather than dropping silently, so a requester
         // blocked on the txid hears back instead of hanging forever.
-        if (header.opcode == ABI_COORD_OP_REGISTER || header.opcode == ABI_COORD_OP_CONNECT) {
+        if (header.opcode == ABI_COORD_OP_REGISTER || header.opcode == ABI_COORD_OP_CONNECT ||
+            header.opcode == ABI_COORD_OP_QUERY) {
             (void)send_message(g_children[slot].mailbox, header.opcode, static_cast<uint32_t>(-10), header.txid,
                                nullptr, 0, nullptr);
         }
@@ -706,11 +766,51 @@ void handle_child_message(size_t slot, uint64_t recv_result) {
     sys_copy_in(name, MSG_AT + sizeof(header), name_len);
 
     if (header.opcode == ABI_COORD_OP_REGISTER) {
+        // Configured boot identities publish only during their readiness handshake.
+        for (size_t i = 0; i < boot.config.count; ++i) {
+            const auto& member = boot.config.members[i];
+            if (member.phase && name_equal(name, name_len, member.name, member.length)) {
+                (void)send_message(g_children[slot].mailbox, header.opcode,
+                                   static_cast<uint32_t>(ABI_ERR_ALREADY_REGISTERED), header.txid, nullptr, 0, nullptr);
+                return;
+            }
+        }
         (void)register_service(slot, header.txid, name, name_len);
         return;
     }
 
-    if (header.opcode == ABI_COORD_OP_CONNECT) {
+    const bool query = header.opcode == ABI_COORD_OP_QUERY;
+    if (query || header.opcode == ABI_COORD_OP_CONNECT) {
+        const auto& child = g_children[slot];
+        for (size_t j = 0; j < child.binding_count; ++j) {
+            const auto& binding = child.bindings[j];
+            if (!name_equal(name, name_len, binding.alias, binding.length)) { continue; }
+            auto status = binding.status;
+            if (binding.target) {
+                const auto& target = *binding.target;
+                for (const auto& entry : g_names) {
+                    if (!entry.used || !name_equal(entry.name, entry.name_len, target.name, target.length)) {
+                        continue;
+                    }
+                    if (!query) {
+                        serve_connect(slot, header.txid, target.name, target.length, entry.child);
+                        return;
+                    }
+                    status = 0;
+                    break;
+                }
+            } else if (!query && !status) {
+                status = ABI_ERR_INVALID_OPERATION;
+            }
+            (void)send_message(child.mailbox, header.opcode, static_cast<uint32_t>(status), header.txid, nullptr, 0,
+                               nullptr);
+            return;
+        }
+        if (query) {
+            (void)send_message(child.mailbox, header.opcode, static_cast<uint32_t>(ABI_ERR_RIGHTS_VIOLATION),
+                               header.txid, nullptr, 0, nullptr);
+            return;
+        }
         log_name("coord: connect ", name, name_len);
         for (size_t i = 0; i < MAX_REGISTRATIONS; i++) {
             if (g_names[i].used && name_equal(g_names[i].name, g_names[i].name_len, name, name_len)) {

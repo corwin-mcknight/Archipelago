@@ -296,7 +296,18 @@ bool malformed_isolated(uint64_t directory, uint64_t other) {
 bool file_service_selftest() {
     Endpoint root, boot, data, file;
     const size_t file_bytes = sizeof(FIXTURE_DATA) - 1;
-    if (!connect(root) || !open(root.handle, "boot", &boot) || !open(boot.handle, "data", &data) ||
+    auto query              = [](const char* alias, int64_t expected) {
+        constexpr auto parent   = abi::syscall::BOOTSTRAP_HANDLE;
+        constexpr uint64_t txid = 9;
+        return send(parent, ABI_COORD_OP_QUERY, txid, sys_stage(HEADER, alias)) &&
+               receive(parent, ABI_COORD_OP_QUERY, txid, static_cast<uint32_t>(expected)) == HEADER;
+    };
+    if (!query("storage", 0) || !query("run", 0) || !query("future", ABI_ERR_NOT_FOUND) ||
+        !query("undeclared", ABI_ERR_RIGHTS_VIOLATION)) {
+        sys_print("selftest: catalog discovery failed\n");
+        return false;
+    }
+    if (!connect(root, "storage") || !open(root.handle, "boot", &boot) || !open(boot.handle, "data", &data) ||
         !listing(data.handle, FIXTURE_NAME, sizeof(FIXTURE_NAME) - 1, FILE) ||
         !open(data.handle, FIXTURE_NAME, &file)) {
         sys_print("selftest: file discovery or listing failed\n");
