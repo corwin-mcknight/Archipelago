@@ -62,21 +62,19 @@ Today init brokers [named connections](Service%20Coordination.md#names-and-conne
 
 ### Termination
 
-The last thread's exit triggers task teardown. A normal `exit` records a task status and exits the caller. A `thread_exit` exits the caller without recording a task status. An unresolved user fault records a fault cause and exits the faulting thread. Other threads can continue to run.
+Returning from `main`, including `return 0;`, or calling `sys_exit(n)` from any thread requests **task-wide termination**. Other tasks launched by this application continue independently. Closing the last external handle relinquishes access and leaves a running task alive.
 
-Task kill requires a task handle with WRITE rights. A successful kill closes thread creation, marks remaining live threads, and wakes threads parked in sleep or a wait queue. A marked thread exits at the syscall boundary or through the scheduler's preemption path if it keeps running in userspace without a syscall. See [[Accepted Constraints]] for the behavior of killed waiters and threads contending on kernel mutexes.
+`sys_thread_exit` ends only the calling thread and leaves the result unset. An unresolved user fault records its cause, closes thread creation and exits the faulting thread. Existing siblings can continue. The first recorded cause wins across faults, voluntary exit and kill.
 
-The reaper waits for dead threads to switch off their cores before reclaiming their resources. After the final thread is reaped, it clears the task's handles and address space, removes the task from the registry, and closes the kernel's owner handle. It then publishes `TERMINATED`, which can be waited on directly or bound to a [[IPC Primitives#Ports|port]]. A task handle with READ rights can then retrieve the recorded exit cause and status. See [Tasks](../Kernel/Tasks.md#teardown) for the cleanup order.
+Task kill requires a task handle with **WRITE** rights. Both kill and voluntary exit close thread creation, mark the remaining live threads and wake sleepers and waiters. A marked thread exits at the syscall boundary or through scheduler preemption if it keeps running in userspace without a syscall. See [[Accepted Constraints]] for the behavior of killed waiters and threads contending on kernel mutexes.
+
+The reaper waits for dead threads to switch off their cores before reclaiming their resources. After the final thread is reaped, it clears the task's handles and address space, removes the task from the registry and closes the kernel's owner handle. It then publishes `TERMINATED`. A holder with **WAIT** can observe that signal directly or through a [[IPC Primitives#Ports|port]]. A holder with **READ** can repeatedly read the [structured result](../Kernel/Tasks.md#teardown). An ordinary exit code cannot masquerade as a fault.
 
 ## Application lifetime
 
-**Accepted design.** The [executor](Application%20Execution.md) returns a task handle with observation and termination authority. A launcher can transfer or restrict it. Closing the last external handle relinquishes access. Exit, kill and fatal faults are distinct from handle closure. A future lifetime group would require a separate dependency. The kernel maintains the inventory. Init retains handles to supervised services, and ordinary programs need no permanent userspace owner.
+**Accepted design.** The [executor](Application%20Execution.md) returns a task handle with observation and termination authority. A launcher can transfer or restrict it. A future lifetime group would require a separate dependency. The kernel maintains the inventory. Init retains handles to supervised services, and ordinary programs need no permanent userspace owner.
 
 A task identifier by itself grants no access. Introspection, enumeration, lifecycle observation and lookup of handles require suitable task registry authority. The [Capability Registry](Capability%20Registry.md) can expose those interfaces under the same naming convention as userspace services.
-
-Returning from `main`, including `return 0;`, or invoking `sys_exit(n)` requests **task-wide termination**. Stop remaining threads, close further thread creation and preserve the voluntary result when exit wins. Other tasks launched by this application continue independently. `sys_thread_exit` ends only the calling thread. The current last-thread teardown and publication of `TERMINATED` remain the completion boundary.
-
-A holder with `WAIT` can observe termination. A holder with `READ` can repeatedly obtain a structured result distinguishing voluntary exit and its status, external termination and a fatal fault. Reading is non-consuming. An ordinary exit code cannot masquerade as a fault. `WRITE` allows termination. The current packed cause and status are described in [Tasks](../Kernel/Tasks.md#teardown). Extended crash data is outside the basic result.
 
 ## Planned extensions
 

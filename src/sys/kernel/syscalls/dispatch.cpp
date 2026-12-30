@@ -10,9 +10,7 @@ namespace {
 uint64_t dispatch(sched::Thread& self, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4) {
     switch (nr) {
         case kernel::syscall::SYS_EXIT:
-            if (self.owner().get() != kernel::sched::kernel_task().get()) {
-                self.owner()->record_exit(kernel::syscall::TASK_EXIT_EXITED, static_cast<uint32_t>(a0));
-            }
+            (void)self.owner()->stop_threads(kernel::syscall::TASK_EXIT_EXITED, static_cast<uint32_t>(a0));
             return 0;
         case kernel::syscall::SYS_YIELD: kernel::sched::yield(); break;
         case kernel::syscall::SYS_SLEEP: kernel::sched::sleep_ticks(a0); break;

@@ -15,7 +15,7 @@ uint64_t sys_task_status(obj::HandleTable& table, uint64_t handle) {
     auto found = table.get<sched::Task>(obj::unpack_handle(handle), obj::RIGHT_READ);
     if (found.is_err()) { return errc_of(found.unwrap_err()); }
     auto task = found.unwrap();
-    if (task->state() != sched::task_state::TERMINATED) { return errc_of(ktl::errc::would_block); }
+    if (!(task->signals() & sched::Task::SIGNAL_TERMINATED)) { return errc_of(ktl::errc::would_block); }
     return task->exit_code();
 }
 

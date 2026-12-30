@@ -32,7 +32,9 @@ The scheduler eagerly saves and restores FP state when switching out of or into 
 ## Syscalls
 [Syscall Interface](../Design/Syscall%20Interface.md) covers architecture entry, the shared dispatcher, and handle lookup. The [ABI header](../../src/sys/kernel/includes/abi/syscall.h) defines the current operations and their numeric values.
 
-`SYS_THREAD_START` requires a WRITE-capable ThreadFactory bound to the calling task. `SYS_THREAD_EXIT` terminates the caller without recording a task exit status. `SYS_EXIT` records a task status and terminates the caller. `SYS_TASK_KILL` and `SYS_TASK_STATUS` operate on task handles with WRITE and READ rights, respectively.
+`SYS_THREAD_START` requires a WRITE-capable ThreadFactory bound to the calling task. `SYS_THREAD_EXIT` ends the caller without recording a task exit status. Returning from `main` invokes `SYS_EXIT`. Any thread can use it to stop **the whole calling task**. Independently started tasks keep running when their launcher exits or closes its handles.
+
+`SYS_TASK_KILL` requires **WRITE**. Kill and voluntary exit close thread admission under the task mutex and take a snapshot of the admitted threads. Each user thread already owns an IPC slot, so this snapshot fits in a fixed array without allocating. Under the scheduler lock, the kernel skips dead threads, marks live threads and wakes blocked ones. A marked thread leaves at its next syscall boundary or timer preemption. Task zero is exempt.
 
 ## The IPC buffer
 Each user thread gets a dedicated IPC buffer backed by a committed anonymous VMO mapped into its task. The kernel records the direct-map addresses of its frames at creation and holds the backing until thread cleanup. Buffered syscall copies use those pinned frames without walking user page tables, even if the task unmaps its view. The kernel passes the buffer base and size to the thread in entry registers. See [Buffered arguments](../Design/Syscall%20Interface.md#buffered-arguments) for range checking.
@@ -42,4 +44,12 @@ The [reaper](../../src/sys/kernel/task/reaper.cpp) waits for the dead thread's c
 
 When the last thread of a userspace task is reaped, the kernel clears the task's handle table and drops its mailbox to release queued bootstrap escrow. It switches to the kernel address space if needed and destroys the user address space. It then removes the task from the registry, closes task zero's owner handle, and publishes `TERMINATED` and its completion signal.
 
-Task zero is exempt from task teardown. Task kill closes further thread creation before taking its thread snapshot. An unresolved user fault records the task's fault cause and terminates the faulting thread through the scheduler.
+**WAIT** allows a holder to observe `ABI_TASK_SIGNAL_TERMINATED` through an object wait or a port binding. **READ** allows repeated calls to `SYS_TASK_STATUS`. Before publication it returns `ABI_ERR_WOULD_BLOCK`. After publication every reader sees the same packed word. The [CRT](../../src/lib/crt/include/sys.h) exposes `sys_task_result(handle, &result)`, which returns zero and fills a `SysTaskResult` on success. An error leaves the output unchanged.
+
+| `cause` (high 32 bits) | `status` (low 32 bits) |
+| --- | --- |
+| `ABI_TASK_EXIT_EXITED` | Low 32 bits of the voluntary status. Returning `-1` yields `UINT32_MAX`. |
+| `ABI_TASK_EXIT_KILLED` | Zero |
+| `ABI_TASK_EXIT_FAULTED` | Architecture fault code |
+
+The first recorded cause and status win together. A kill that finds only dead threads leaves the result alone. An unresolved user fault closes admission and terminates the faulting thread. Other threads can continue and a later exit or kill still stops them. If all threads leave via `SYS_THREAD_EXIT`, the default result is `EXITED` with status zero. Extended crash data is outside this result.

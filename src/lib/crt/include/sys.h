@@ -25,7 +25,8 @@ extern "C" {
 char* sys_ipc_base(void);
 size_t sys_ipc_size(void);
 
-void sys_exit(uint64_t status);
+// Stop every thread in this task. The low 32 bits are the voluntary status.
+__attribute__((noreturn)) void sys_exit(uint64_t status);
 void sys_yield(void);
 void sys_sleep(uint64_t ticks);
 
@@ -92,9 +93,23 @@ uint64_t sys_port_create(void);
 uint64_t sys_port_bind(uint64_t port, uint64_t object, uint64_t key, uint64_t mask);
 uint64_t sys_port_unbind(uint64_t port, uint64_t key);
 
-// Task lifecycle: kill and status act on ordinary task handles.
+// WRITE requests termination. WAIT observes ABI_TASK_SIGNAL_TERMINATED through sys_object_wait.
 uint64_t sys_task_kill(uint64_t task);
+// READ returns the packed ABI value. Reading never consumes it.
 uint64_t sys_task_status(uint64_t task);
+typedef struct SysTaskResult {
+    uint32_t cause;   // ABI_TASK_EXIT_EXITED, ABI_TASK_EXIT_KILLED or ABI_TASK_EXIT_FAULTED
+    uint32_t status;  // voluntary status, zero for kill, or architecture fault code
+} SysTaskResult;
+
+// Return zero on success. On error (including ABI_ERR_WOULD_BLOCK before teardown), leave out unchanged.
+static inline uint64_t sys_task_result(uint64_t task, SysTaskResult* out) {
+    const uint64_t packed = sys_task_status(task);
+    if (sys_is_error(packed)) { return packed; }
+    out->cause  = (uint32_t)(packed >> 32);
+    out->status = (uint32_t)packed;
+    return 0;
+}
 // thread_start requires a task-bound ThreadFactory, independently of TaskFactory.
 uint64_t sys_thread_start(uint64_t factory, uint64_t entry, uint64_t stack);
 __attribute__((noreturn)) void sys_thread_exit(void);

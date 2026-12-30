@@ -135,6 +135,21 @@ KTEST_CASE(syscall_unknown_preserves_exit_boundary) {
     KTEST_EXPECT_FALSE(returned.load());
 }
 
+KTEST_CASE(syscall_exit_keeps_task_zero_running) {
+    auto task = kernel_task();
+    ktl::atomic<bool> returned{false};
+    auto exit = [&] {
+        (void)syscall_dispatch(ABI_SYS_EXIT, 99, 0, 0, 0, 0, 0);
+        returned.store(true);
+    };
+    KTEST_UNWRAP(thread, kernel::testing::spawn_fn("kernel-exit", exit));
+    KTEST_YIELD_UNTIL(thread->signals() & Thread::SIGNAL_TERMINATED);
+    KTEST_EXPECT_ALL(task->state() == task_state::RUNNING, task->exit_code() == 0, !current()->killed());
+    KTEST_UNWRAP(next, kernel::testing::spawn_fn("kernel-next", exit));
+    KTEST_YIELD_UNTIL(next->signals() & Thread::SIGNAL_TERMINATED);
+    KTEST_EXPECT_FALSE(returned.load());
+}
+
 KTEST_CASE(syscall_task_handlers_validate_type_and_rights) {
     HandleTable table;
     KTEST_UNWRAP(event, table.emplace<Event>(RIGHT_READ));
@@ -148,6 +163,8 @@ KTEST_CASE(syscall_task_handlers_validate_type_and_rights) {
     KTEST_UNWRAP(task, table.get<Task>(id));
     task->record_exit(abi::syscall::TASK_EXIT_EXITED, 42);
     task->set_state(task_state::TERMINATED);
+    KTEST_EXPECT_EQUAL(sys_task_status(table, pack_handle(id)), errc_of(ktl::errc::would_block));
+    task->signal_set(Task::SIGNAL_TERMINATED);
     KTEST_EXPECT_EQUAL(sys_task_status(table, pack_handle(id)), task->exit_code());
     KTEST_REQUIRE_TRUE(table.remove_rights(id, RIGHT_READ).is_ok());
     KTEST_EXPECT_EQUAL(sys_task_status(table, pack_handle(id)), errc_of(ktl::errc::rights_violation));

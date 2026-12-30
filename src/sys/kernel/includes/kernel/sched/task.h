@@ -8,6 +8,7 @@
 #include <kernel/sched/thread.h>
 #include <kernel/synchronization/mutex.h>
 
+#include <ktl/atomic>
 #include <ktl/ref>
 #include <ktl/result>
 #include <ktl/vector>
@@ -48,25 +49,19 @@ class Task : public kernel::obj::Object {
     task_state state();
     void set_state(task_state state);
 
-    // How the task died, recorded at the moment the cause is known: SYS_EXIT records EXITED with
-    // its status word, kill records KILLED before it forces the threads out, a fatal fault records
-    // FAULTED. First record wins -- a kill that loses the race to a normal exit terminated nothing.
-    // Plain fields: recorded from thread context on the single scheduling core, read after
-    // TERMINATED. exit_code() packs the SYS_TASK_STATUS return (<abi/syscall.h>).
-    void close_thread_creation() {
-        kernel::synchronization::lock_guard guard(m_lock);
-        m_accept_threads = false;
-    }
+    // Exit and kill stop every thread. A fault records its cause but stops just the faulting thread.
+    ktl::result<void> stop_threads(uint32_t cause, uint32_t status);
 
     void record_exit(uint32_t cause, uint32_t status) {
         kernel::synchronization::lock_guard guard(m_lock);
         m_accept_threads = false;
-        if (m_exit_recorded) { return; }
-        m_exit_recorded = true;
-        m_exit_cause    = cause;
-        m_exit_status   = status;
+        record_first_exit(cause, status);
     }
-    uint64_t exit_code() const { return (static_cast<uint64_t>(m_exit_cause) << 32) | m_exit_status; }
+    uint64_t exit_code() const {
+        const auto code = m_exit_code.load();
+        // A task whose threads all used THREAD_EXIT completed without an explicit status.
+        return code == NO_EXIT ? 0 : code;
+    }
 
     kernel::mm::vm_aspace* aspace() const { return m_aspace; }
     void set_aspace(kernel::mm::vm_aspace* aspace) { m_aspace = aspace; }
@@ -96,6 +91,14 @@ class Task : public kernel::obj::Object {
     }
 
    private:
+    // Fault and stop paths use different locks. Publish both fields with one first-writer-wins operation.
+    // No valid cause sets the top bit. In particular EXITED with status UINT32_MAX is valid.
+    static constexpr uint64_t NO_EXIT = UINT64_MAX;
+    bool record_first_exit(uint32_t cause, uint32_t status) {
+        uint64_t expected = NO_EXIT;
+        return m_exit_code.compare_exchange(expected, (static_cast<uint64_t>(cause) << 32) | status);
+    }
+
     char m_owned_name[64] = {};
     kernel::obj::HandleTable m_handles;
     ktl::vector<ktl::ref<Thread>> m_threads;
@@ -104,9 +107,7 @@ class Task : public kernel::obj::Object {
     task_state m_state                   = task_state::NEW;
     kernel::obj::HandleId m_owner_handle = kernel::obj::HandleId::invalid();
     bool m_accept_threads                = true;
-    bool m_exit_recorded                 = false;
-    uint32_t m_exit_cause                = 0;
-    uint32_t m_exit_status               = 0;
+    ktl::atomic<uint64_t> m_exit_code{NO_EXIT};
     ktl::ref<kernel::obj::Channel> m_mailbox;
     // One bit per slot; see IPC_BUFFER_MAX_SLOTS.
     uint64_t m_ipc_slots = 0;
