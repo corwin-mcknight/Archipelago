@@ -30,6 +30,8 @@ Userspace can write debugging output through `SYS_WRITE` and exchange byte strea
 
 ## Planned extensions
 
-[Standard Streams](Standard%20Streams.md) describes planned spawner-endowed sockets for stdin, stdout, and stderr, with a userspace console server behind some of those handles. The socket and handle-rights primitives are implemented. The stream endowment and console wiring are planned.
+The [Capability Registry](Capability%20Registry.md) needs an explicit kernel interface independent of bootstrap channels. [Per-message sender attribution](Entitlements.md#requests-and-delegated-resources) and [task-wide exit](Task%20Model.md#application-lifetime) also extend the current ABI. Ordinary applications request execution from a userspace service.
+
+The interactive shell already receives [standard streams](Standard%20Streams.md). Foreground sharing extends that mechanism to applications without requiring a dedicated console server.
 
 Uniform server routing and [Object Transaction Programs](Object%20Transaction%20Programs.md) remain part of the planned [three-path dispatch](Object%20Model.md#three-path-dispatch) design.

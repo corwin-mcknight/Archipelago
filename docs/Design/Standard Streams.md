@@ -1,18 +1,12 @@
 # Standard Streams
 
 > [!info] Design
-> The interactive shell has socket-backed streams. A shared userspace console server and general program wiring remain planned.
+> The interactive shell has socket-backed streams today. [Foreground execution](#foreground-execution) describes the accepted application contract. A separate userspace console service remains optional.
 
-Standard streams are how a program receives and produces ordinary bytes -- the role stdin, stdout, and stderr play in UNIX, rebuilt on capabilities.
-A stream is not a file and there are no descriptor numbers: a program is born holding [[IPC Primitives#Sockets|socket]] ends, and everything downstream of that is somebody else's decision.
+Programs receive ordinary input, output and error streams as [socket ends](IPC%20Primitives.md#sockets). The startup contract identifies each handle's role. The program can use the same interface whether the other end belongs to a terminal, a file-copy utility or another application.
 
 ## Streams Are Sockets
-A program's output is a socket end it can write; its input is a socket end it can read.
-The program does not know what is behind either -- a console server, another program's input, or nothing at all.
-That polymorphism is the capability model doing what UNIX needed the file abstraction for: the indirection is the handle itself, so any object-holding program composes with any byte consumer.
-A pipeline between two programs is one socket pair, the write end endowed to the producer as output and the read end to the consumer as input, with no mechanism beyond spawn-time wiring.
-
-`SYS_HANDLE_RESTRICT` narrows rights in place to make the ends unidirectional -- output is a socket end without the read right, input one without the write right -- so the stdio shape is policy applied by the spawner, not a property of the primitive.
+A program writes its output and reads its input. A pipeline can use a single socket pair with one endpoint endowed to the producer and the other to the consumer. `SYS_HANDLE_RESTRICT` narrows each end in place. The output end lacks read authority and the input end lacks write authority.
 
 ## The Stdio Endowment
 The kernel command **`shell`** creates three socket pairs and includes the child ends in init’s INITRD message after the archive VMO. The kernel shell thread relays terminal input and drains both output sockets until both writers close. It remains the sole terminal reader. During the session the log retains ordinary messages in history and displays warnings and errors.
@@ -21,13 +15,17 @@ Init moves the three ends into one **STDIO** message on the shell’s bootstrap 
 
 The runtime waits for readiness and handles short writes. The shell keeps command feedback on the same stream as echo and prompts to preserve ordering. Startup failures use the error stream.
 
-## The Planned Console Server
-The console server is the first consumer of this design: the program behind every ordinary output stream.
-It holds the read ends of the streams the coordinator wires to it, multiplexes them through its [[IPC Primitives#Ports|port]], and drains their bytes to the actual output device.
-Interleaving policy -- per-write atomicity, per-program prefixes, buffering -- lives entirely in this one program.
+## Foreground execution
 
-The coordinator spawns the console server like any other program, recognizes it by its image name, and mails it the read end of each subsequently spawned program's output and error streams, tagged with the writer's name.
-Programs spawned before the console server exists have their read ends parked by the coordinator and delivered when it arrives, the same ordering-independence the [[Service Coordination#Names and Connections|connect layer]] already provides.
+The shell supplies **shared socket ends** to a foreground task, retaining its own ends. It suspends input reads until the task terminates. The child receives directional stream rights and uses the same terminal without an extra shell relay. A separate console server is unnecessary for this path. On failure the shell must keep its streams usable.
+
+Today socket ends are [move-only](../../src/sys/kernel/includes/kernel/obj/socket.h). Sharing requires explicit support for a second reference, preserving direction and defining last-close behavior. The shell must retain its own endpoints even when startup fails part way through. The foreground convention alone cannot prevent a program passing its input end to a longer-lived task.
+
+The terminal input provider recognizes **Ctrl-C** out of band and signals a dedicated waitable object. The shell waits for interruption or task termination. Interruption uses the foreground task's kill authority and waits for completion before resuming input. An interrupt racing a normal exit must never carry over to the next foreground task. This path works even when the program is not reading input. Other tasks continue running.
+
+## The Planned Console Server
+
+A future userspace console can multiplex streams through a port, manage display policy and own the terminal input source. Existing programs continue to receive socket ends through their [startup record](Application%20Execution.md#native-startup-contract).
 
 ### The device trajectory
 The console server owns policy from day one but not yet the device.

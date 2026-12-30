@@ -50,7 +50,17 @@ A `READ_DIR` cursor of zero starts a listing. Entries sort by filename bytes. Ea
 
 **SNAPSHOT** requires the same byte-read authority as READ. It returns `ACCESS_DENIED` without that right and `WRONG_KIND` for archive directories. RAM nodes can have both bytes and children, including the public root. The provider copies the bytes as it processes the request, starting at VMO offset zero. It unmaps the writable view and restricts the handle to `ABI_RIGHT_READ` before queuing the reply. The final page has zero padding. Empty files return one zeroed page with logical length zero. Failure to create, map or restrict the snapshot returns `RESOURCE_EXHAUSTED` without a handle.
 
-The recipient owns the VMO independently of the original file. Later writes and endpoint closure leave its bytes unchanged. To run a program, the recipient transfers the handle and exact byte count in a [[Service Coordination#Launching a file snapshot|LAUNCH request]] to init. File providers do not parse ELF or confer execution authority. Init accepts requests under the current open policy and uses the userspace loader.
+The recipient owns the VMO independently of the original file. Later writes and endpoint closure leave its bytes unchanged. Today a client can transfer the handle and exact byte count in a [[Service Coordination#Launching a file snapshot|LAUNCH request]] to init. File providers do not parse ELF or confer execution authority. Under [Application Execution](Application%20Execution.md), the executor acquires the snapshot internally from an absolute path.
+
+## Scoped file acquisition
+
+**Accepted design.** Acquiring a connection or using a working directory must not restore unrestricted access to the public root. A manifest can bind `cat`'s read scope to its file arguments. For `cat /boot/hello.txt` the service must allow that read and deny opening a different file, even when the caller can read both. Check the resolved resource. A prefix match, an informational working path or a different spelling cannot establish authorization.
+
+Apply the same limits to legacy and explicit opens, root operations, snapshots and traversal through directory handles. Enforce both the rights on the returned node and the ceiling on what can be requested below it. A permitted read of one file need not authorize listing siblings, reading directory bytes or opening another child. The working directory supplied for this launch must not independently endow a broader read capability.
+
+The namespace daemon sees the [actual sender](Entitlements.md#requests-and-delegated-resources). A provider sees the daemon on a forwarded request and may subsequently see a client directly. Preserve the checked scope when crossing the mount, stripping `boot/` or issuing a child endpoint. Forwarding with the daemon's mount authority cannot expand the client's request.
+
+Deliberately passing an already authorized file handle can convey access to that specific object. This is distinct from authorizing fresh path lookup. The file protocol defines which operations also check live entitlements. A claim about all data accessible to an application must account for separately endowed handles.
 
 ## Ordering and lifetime
 

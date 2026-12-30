@@ -19,6 +19,10 @@ Today, Archipelago provides a small kernel with boot, memory-management, testing
 - [Accepted Constraints](Design/Accepted%20Constraints.md): Current policy boundaries
 - [[Development]]: Native toolchain setup, editors, debugging, code style
 - [[Plume]]: Package manager and build system
+## Application and service contracts
+
+[Application Execution](Design/Application%20Execution.md) follows a shell command through the executor, loader and task result. [Service Coordination](Design/Service%20Coordination.md) distinguishes the running coordinator from configured bootstrap and service supervision. The [Capability Registry](Design/Capability%20Registry.md) governs discovery. [Entitlements](Design/Entitlements.md) describes who can use each operation and how grants change.
+
 ## Planned Architecture
 The following pages describe the long-term design for Archipelago. These features are not yet implemented.
 - [[Design Principles]]: Core philosophy

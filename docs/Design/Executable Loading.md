@@ -26,7 +26,7 @@ Routine parse, mapping, and start failures abort the unfinished construction and
 ## Boot image
 The installed `init.bin` starts with a 64-byte `ARCHINIT` header containing a version, machine tag, entry address, and the sizes of four fixed regions: RX text, R constants, RW data, and zero-filled RW storage. Region lengths are page-aligned, addresses are implicit from a fixed base, and the kernel supplies the boot stack. There are no segment tables, relocations, interpreters, or syscall-accessible loaders. The ELF link intermediate stays in the build directory for debugging.
 
-The other userspace boot input is `initrd.tar`, an uncompressed ustar archive handed to init as an opaque read-only VMO. Init validates the archive and bootstrap set before launching `bootstrap/elf_loader.elf`, then asks that service to start the remaining `bootstrap/<service>.elf` entries. It copies each executable into a separate VMO at offset zero, unmaps the writable staging view, and restricts the handle to read access before loading. Program and data entries outside `bootstrap/` remain available for future file-service access. The kernel does not parse the archive. See [[Initrd]] and [[Service Coordination]].
+The other userspace boot input is `initrd.tar`, an uncompressed ustar archive handed to init as an opaque read-only VMO. Init validates the archive and bootstrap set before launching `bootstrap/elf_loader.elf`, then asks that service to start the remaining `bootstrap/<service>.elf` entries. It copies each executable into a separate VMO at offset zero, unmaps the writable staging view, and restricts the handle to read access before loading. Program and data entries outside `bootstrap/` are available through the file service. The kernel does not parse the archive. See [[Initrd]] and [[Service Coordination]].
 
 ## Construction interface
 Bootstrap handles are ordered: self task, initial thread, task-bound ThreadFactory, and (for boot init only) TaskFactory.
@@ -34,6 +34,10 @@ Bootstrap handles are ordered: self task, initial thread, task-bound ThreadFacto
 A TaskFactory capability authorizes CREATE, MAP, START, and ABORT on the calling thread's single pending container. A separate ThreadFactory capability, endowed to every task and bound to its identity, authorizes creating threads in that task. It grants no task construction authority. No other thread can access the pending container. Invalid launch parameters leave it available for correction; an attempted launch with valid parameters consumes it even if allocating launch resources fails.
 
 The former image-spawn syscall number is reserved and rejected. Ordinary task handles continue to support status, wait, and kill without granting construction authority. The loader returns each successful child's task handle and parent bootstrap endpoint to init, preserving coordinator routing.
+
+## Executor boundary
+
+The [application execution contract](Application%20Execution.md) moves ordinary path lookup, manifest resolution and launch policy to the executor. The loader remains responsible for ELF mapping and construction. The current [parser](../../src/lib/elf/parse.cpp) skips `PT_NOTE` when selecting loadable segments. Treating a descriptor as valid requires separate manifest validation against the same stable bytes.
 
 ## Completion criteria
 - Init's installed boot image is non-ELF and its loader can run only once.

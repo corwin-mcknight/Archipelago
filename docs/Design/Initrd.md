@@ -15,6 +15,9 @@ Archipelago uses a restricted profile:
 Plume writes entries in canonical path order with timestamps and numeric owner IDs set to zero and empty owner names. Directories and executable files have mode `0755`; other files have mode `0644`. Identical content and executable bits therefore produce identical archives, independent of host ownership, timestamps, and directory traversal order.
 
 ## Bootstrap discovery
+
+**Current packaging.** The automatic scan and `.elf` names below describe the current archive. [Configured bootstrap](Service%20Coordination.md#configured-bootstrap) replaces implicit ordering with system-selected phases. The accepted [application contract](Application%20Execution.md) installs ordinary programs under extensionless filenames such as `bin/cat`. An application in the archive need not be a bootstrap program.
+
 `bootstrap/<service>.elf` reserves the automatic startup namespace. Service names contain 1--31 characters, start with a lowercase ASCII letter, and thereafter use lowercase letters, digits, or underscores. The basename without `.elf` becomes the task name. `init` is reserved for the coordinator itself. Nested directories and other files within `bootstrap/` are rejected rather than silently skipped.
 
 `bootstrap/elf_loader.elf` is required and always starts first, regardless of archive order. Init uses its userspace ELF library to construct that service and transfers its TaskFactory authority to it. Init then asks the loader to start the remaining bootstrap executables in archive order. The current coordinator supports at most eight ordinary bootstrap children in addition to the loader.
