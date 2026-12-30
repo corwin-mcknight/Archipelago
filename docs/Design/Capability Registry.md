@@ -27,6 +27,8 @@ A view is an **ordinary transferable kernel capability**. A task may hold severa
 
 Removing a mapping affects future discovery through that view. Existing object rights, independent copies of mappings and ongoing service operations have their own lifetimes. To withdraw an operation grant, use the [revocation protocol](Entitlements.md#revocation-and-ongoing-work).
 
+The **interactive shell** receives a read-only view with local aliases `files` and `run`. The [executor](Service%20Coordination.md#running-a-foreground-program) builds a new read-only view for each application from its declared dependencies. For example, `pwd` has an empty view. The foreground test program sees its single `runner` alias.
+
 ## Providers and activation
 
 The **userspace catalog** describes installed providers. The **kernel registry** associates unique names with publication authority and current availability. A known provider can be dormant. When a provider dies the name stays reserved for authorized publication. An unrelated task cannot seize the name during restart. A view binds to that name across service instances.

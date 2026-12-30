@@ -81,6 +81,6 @@ ParseResult parse_image(const void* data, size_t size);
 // it nor the factory. Scratch IPC offsets 0..159 are overwritten. Success writes task/mailbox
 // handles at output_offset. Failure aborts this call's unfinished construction.
 uint64_t spawn(uint64_t factory, uint64_t image_handle, uint64_t image_size, const char* name, size_t name_size,
-               uint64_t output_offset, char* ipc = nullptr);
+               uint64_t output_offset, char* ipc = nullptr, uint64_t entitlement_set = UINT64_MAX);
 
 }  // namespace elf

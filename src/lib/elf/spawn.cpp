@@ -32,7 +32,7 @@ uint64_t prepare_mapping(uint64_t factory, uint64_t address, uint64_t size, uint
 }  // namespace
 
 uint64_t spawn(uint64_t factory, uint64_t image_handle, uint64_t image_size, const char* name, size_t name_size,
-               uint64_t output_offset, char* ipc) {
+               uint64_t output_offset, char* ipc, uint64_t entitlement_set) {
     if (ipc == nullptr) { ipc = sys_ipc_base(); }
     if (image_size == 0 || image_size > MAX_IMAGE_BYTES || name == nullptr || name_size == 0 || name_size > 63) {
         return static_cast<uint64_t>(ABI_ERR_INVALID_OPERATION);
@@ -66,6 +66,9 @@ uint64_t spawn(uint64_t factory, uint64_t image_handle, uint64_t image_size, con
     if (!sys_is_error(result)) {
         result =
             prepare_mapping(factory, STACK_BASE, STACK_BYTES, ABI_VM_PROT_READ | ABI_VM_PROT_WRITE, nullptr, 0, ipc);
+    }
+    if (!sys_is_error(result) && entitlement_set != UINT64_MAX) {
+        result = sys_task_build_set(factory, entitlement_set);
     }
     if (!sys_is_error(result)) {
         result = sys_task_build_start(factory, img.entry, STACK_BASE + STACK_BYTES, output_offset);

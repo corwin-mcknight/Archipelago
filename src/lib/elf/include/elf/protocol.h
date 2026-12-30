@@ -8,6 +8,8 @@
 // LOAD reply: envelope with matching txid, status, and task/mailbox handles on success.
 #define ELF_LOADER_AUTHORITY 1u
 #define ELF_LOADER_LOAD 2u
+// Same payload as LOAD, with a second handle for the pending task profile.
+#define ELF_LOADER_LOAD_PROFILE 3u
 
 namespace elf {
 inline uint64_t receive(uint64_t channel, uint64_t offset, uint64_t size, uint64_t handles, uint64_t capacity) {

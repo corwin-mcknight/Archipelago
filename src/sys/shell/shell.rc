@@ -1,3 +1,4 @@
 ls /boot/bin
 cat /boot/missing
+pwd
 cat /boot/data/file_service.txt

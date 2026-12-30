@@ -1,0 +1,8 @@
+{
+    "application": {
+        "id": "com.archipelago.pwd",
+        "name": "pwd",
+        "version": "1",
+        "description": "Print the working directory supplied at launch."
+    }
+}

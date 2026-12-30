@@ -1,0 +1,3 @@
+{
+    "entitlements": {"required": {"com.archipelago.test.permission": true}}
+}

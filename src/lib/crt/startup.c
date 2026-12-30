@@ -58,7 +58,7 @@ static int stream(const startup* s, uint16_t slot, unsigned direction) {
            (rights & ~((uint64_t)ABI_RIGHT_DUPLICATE)) == (ABI_RIGHT_WAIT | direction);
 }
 
-static int types(const startup* s) {
+int startup_types(const startup* s) {
     const startup_record* r = &s->record;
     if (r->directory && (uint32_t)sys_obj_info(startup_handle(s, r->directory)) != ABI_TYPE_CHANNEL) { return 0; }
     if (r->view && (uint32_t)sys_obj_info(startup_handle(s, r->view)) != ABI_TYPE_REGISTRY_VIEW) { return 0; }
@@ -95,7 +95,7 @@ int startup_receive(uint64_t channel, startup* s) {
         sys_copy_in(s->handles + received, HANDLES_AT, count * sizeof(uint64_t));
         received += count;
         if (received == s->record.handle_count) {
-            if (types(s)) { return 1; }
+            if (startup_types(s)) { return 1; }
             break;
         }
     } while (1);

@@ -60,6 +60,8 @@ const char* startup_argument(const startup* packet, size_t position);
 void startup_close(startup* packet);
 int startup_send(uint64_t channel, startup* packet);
 int startup_receive(uint64_t channel, startup* packet);
+// Validate the attachments of an already structurally validated record.
+int startup_types(const startup* packet);
 
 // Supply this entry point for ordinary applications. Bootstrap services supply main(void).
 int app_main(const startup* packet);

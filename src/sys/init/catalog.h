@@ -31,9 +31,6 @@ struct Catalog {
     Lookup lookup(const elf::Manifest& client, const char* alias) const {
         auto* service = client.find(elf::Field::SERVICE, alias);
         if (!service) { return {Status::DENIED, nullptr}; }
-        if (equal(service->value, "com.archipelago.executable.run")) {
-            return {Status::READY, nullptr};  // Init itself handles launch requests.
-        }
         auto* owner = provider(service->value);
         if (!owner) { return {Status::MISSING, nullptr}; }
         return {owner->ready ? Status::READY : Status::OFFLINE, owner};
@@ -42,10 +39,7 @@ struct Catalog {
     const char* validate(const Configuration& config) const {
         for (size_t i = 0; i < count; ++i) {
             for (const auto& d : programs[i].manifest) {
-                if (d.field == elf::Field::PROVIDER &&
-                    (equal(d.key, "com.archipelago.executable.run") || provider(d.key) != &programs[i])) {
-                    return "ambiguous provider";
-                }
+                if (d.field == elf::Field::PROVIDER && provider(d.key) != &programs[i]) { return "ambiguous provider"; }
             }
         }
         // Diagnose cycles before phase order. Optional edges never block startup.
@@ -75,8 +69,7 @@ struct Catalog {
 
    private:
     static bool required(const elf::Declaration& d) {
-        return d.field == elf::Field::SERVICE && !(d.flags & elf::Declaration::OPTIONAL) &&
-               !equal(d.value, "com.archipelago.executable.run");
+        return d.field == elf::Field::SERVICE && !(d.flags & elf::Declaration::OPTIONAL);
     }
     const char* visit(size_t i, uint32_t& visiting, uint32_t& done) const {
         static_assert(LIMIT <= 32);
