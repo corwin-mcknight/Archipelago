@@ -20,7 +20,7 @@ Plume writes entries in canonical path order with timestamps and numeric owner I
 
 The [startup configuration](Service%20Coordination.md#configured-bootstrap) at `etc/bootstrap.conf` selects executables and their phase order. Unlisted entries stay dormant. Init starts the loader using its userspace ELF library and transfers TaskFactory to it. The shipped configuration then starts the RAM and initrd providers alongside echo, followed by the namespace daemon. Detached boots launch the writer and selftest clients after readiness. Interactive sessions skip them to keep test data out of RAM. `bin/probe` demonstrates explicit launch from outside the bootstrap set.
 
-The `sys/shell` package installs `bin/shell.elf` and `etc/shell.rc` outside the bootstrap directory. Init loads the shell through the file provider after namespace registration. See [[Service Coordination#Starting the userspace shell]].
+The `sys/shell` package installs `bin/shell.elf` and `etc/shell.rc` outside the bootstrap directory. After namespace registration, the executor obtains the shell snapshot through the file service and init forwards it to the ELF loader. See [[Service Coordination#Starting the userspace shell]].
 
 Init maps the original archive read-only and copies each selected executable into its own anonymous VMO. The loader receives a read-only handle with the executable starting at offset zero, preserving the existing ELF loading protocol. Init moves the original read-only VMO and exact length to `initrd_fs` and unmaps its own copy when bootstrap finishes. This provider retains a read-only mapping for its lifetime and serves the archive root to the [[File Service|namespace daemon]].
 

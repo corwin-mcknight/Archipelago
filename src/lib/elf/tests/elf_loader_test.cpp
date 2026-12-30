@@ -1,3 +1,4 @@
+#include <elf/executable.h>
 #include <elf/loader.h>
 #include <elf/manifest.h>
 #include <kernel/testing/testing.h>
@@ -86,6 +87,28 @@ KTEST_CASE(elf_loader_accepts_a_well_formed_image) {
     KTEST_EXPECT_ALL((loaded.segments[0].flags & PF_X) != 0, (loaded.segments[1].flags & PF_W) != 0);
 }
 
+KTEST_CASE(executor_requires_absolute_file_paths) {
+    constexpr char path[] = "/boot/bin/cat";
+    KTEST_EXPECT_TRUE(executor::absolute(path, sizeof(path) - 1));
+    KTEST_EXPECT_FALSE(executor::absolute(path, sizeof(path)));
+    const char* invalid[] = {"", "/", "cat", "/boot/", "/boot//cat", "/./cat", "/boot/../cat"};
+    for (auto* value : invalid) { KTEST_EXPECT_FALSE(executor::absolute(value, __builtin_strlen(value))); }
+}
+
+KTEST_CASE(executor_distinguishes_image_and_manifest_errors) {
+    using executor::Status;
+    Image img(2);
+    Manifest manifest{};
+    KTEST_REQUIRE_TRUE(executor::inspect(img.bytes, img.size, manifest) == Status::OK);
+    KTEST_EXPECT_FALSE(manifest.present);
+    KTEST_EXPECT_TRUE(executor::inspect(img.bytes, Image::DATA_OFF, manifest) == Status::INVALID_ELF);
+    auto& note = img.phdr(1);
+    note.p_type = PT_NOTE;
+    note.p_filesz = 1;
+    KTEST_REQUIRE_TRUE(img.parse().is_ok());
+    KTEST_EXPECT_TRUE(executor::inspect(img.bytes, img.size, manifest) == Status::INVALID_MANIFEST);
+}
+
 KTEST_CASE(manifest_note_matches_host_tool) {
     // Compile tests/manifest.json using the same host tool that packages the guest.
     constexpr uint8_t bytes[] = {
@@ -107,7 +130,7 @@ KTEST_CASE(manifest_note_matches_host_tool) {
     __builtin_memcpy(data, header, 12);
     __builtin_memcpy(data + 12, "Archipelago", 12);
     __builtin_memcpy(data + 24, bytes, sizeof(bytes));
-    KTEST_REQUIRE_TRUE(parse_manifest(img.bytes, img.size, manifest));
+    KTEST_REQUIRE_TRUE(executor::inspect(img.bytes, img.size, manifest) == executor::Status::OK);
     KTEST_EXPECT_TRUE(manifest.present);
     KTEST_EXPECT_EQUAL(manifest.count, 11u);
     auto* service = manifest.find(Field::SERVICE, "files");

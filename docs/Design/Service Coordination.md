@@ -50,7 +50,11 @@ Readiness uses each child's private channel. The loader and ordinary servers sen
 
 ### Starting the userspace shell
 
-When the configuration includes the file service, init opens `bin/shell.elf` relative to the retained `/boot` root after the last phase. It requests byte-read access with no descendant rights, obtains a read-only SNAPSHOT and closes the file channel. Init passes the exact length and the provider’s VMO to the ELF loader. The coordinator reserves room for the shell even at the configured bootstrap limit. A missing or invalid shell produces a diagnostic and leaves the coordinator serving other applications.
+The default configuration starts **executor** in its own phase after `files`. Once startup completes, init gives executor a fresh connection to the namespace daemon and the absolute path `/boot/bin/shell.elf` in a private **PREPARE** request. Init retains responsibility for starting the shell. Only the private ELF loader holds the task factory.
+
+Executor opens the path with byte-read access and no descendant rights. It asks for one read-only **SNAPSHOT**, maps the rounded extent and checks the ELF and optional manifest against the exact logical length. It returns that same VMO and length to init, which forwards them to the loader. The path is never reopened. Missing files, denied access, invalid paths, invalid executables and malformed manifests have distinct reply statuses. Failure leaves init serving other requests. A configuration without executor cannot launch the shell.
+
+This private exchange currently prepares only the bootstrap shell. It does not implement public application launch, resolve a new application's grants or return a task handle to an ordinary caller.
 
 Init sends the shell a **STDIO** message before serving requests. With terminal sockets attached, init skips the selftest and writer fixtures so the user starts with an empty RAM filesystem. The shell connects to the public `files` service and accepts `help`, `ls`, `cat`, `write`, `append` and `exit`. Closing the terminal ends the shell and leaves init running. Launching arbitrary programs from the prompt is still unsupported.
 

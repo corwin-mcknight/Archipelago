@@ -60,7 +60,7 @@ template <size_t N> void phases(ktl::string_view replacement, const ktl::string_
     } else {
         KTEST_REQUIRE_TRUE(init->state() == task_state::TERMINATED);
         KTEST_EXPECT_EQUAL(init->exit_code(), uint64_t{1});
-        const char* tasks[] = {"elf_loader", "early", "silent", "echo", "initrd_fs", "ramfs", "files"};
+        const char* tasks[] = {"elf_loader", "early", "silent", "echo", "initrd_fs", "ramfs", "files", "executor"};
         ktl::vector<ktl::ref<Task>> remaining;
         KTEST_REQUIRE_TRUE(snapshot_tasks(remaining));
         for (auto& task : remaining) {
@@ -98,4 +98,10 @@ KTEST_CASE(bootstrap_invalid_order_rejected_before_launch) {
 KTEST_CASE(bootstrap_requires_scheduled_catalog_provider) {
     const ktl::string_view expected[] = {"coord: required provider not scheduled earlier"};
     phases("phase elf_loader\nbatch selftest\n", expected, false);
+}
+
+KTEST_CASE(bootstrap_shell_requires_executor) {
+    const ktl::string_view expected[] = {"coord: ready files", "coord: initrd ready", "coord: shell unavailable",
+                                         "coord: serving"};
+    phases("phase elf_loader\nphase ramfs initrd_fs\nphase files\n", expected, true);
 }
