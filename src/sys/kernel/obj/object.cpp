@@ -2,6 +2,7 @@
 #include <kernel/obj/event.h>
 #include <kernel/obj/object.h>
 #include <kernel/obj/port.h>
+#include <kernel/obj/registry_view.h>
 #include <kernel/obj/socket.h>
 #include <kernel/obj/type_registry.h>
 #include <kernel/panic.h>
@@ -18,6 +19,7 @@ void obj_init() {
     Channel::register_type(g_type_registry).expect("obj_init: Channel type registration failed");
     Socket::register_type(g_type_registry).expect("obj_init: Socket type registration failed");
     Port::register_type(g_type_registry).expect("obj_init: Port type registration failed");
+    RegistryView::register_type(g_type_registry).expect("obj_init: RegistryView registration failed");
     kernel::sched::Thread::register_type(g_type_registry).expect("obj_init: Thread type registration failed");
     kernel::sched::Task::register_type(g_type_registry).expect("obj_init: Task type registration failed");
     kernel::sched::TaskFactory::register_type(g_type_registry).expect("obj_init: TaskFactory registration failed");

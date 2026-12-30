@@ -20,6 +20,8 @@ enum class errc : intptr_t {
     would_block        = -13,
     peer_closed        = -14,
     timed_out          = -15,
+    not_found          = -16,
+    unavailable        = -17,
 };
 
 }  // namespace ktl

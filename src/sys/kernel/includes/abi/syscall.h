@@ -107,6 +107,12 @@
 #define ABI_ERR_PEER_CLOSED (-14ll) /* the opposite endpoint is gone and nothing is left to take */
 #define ABI_ERR_INVALID_OPERATION (-3ll)
 #define ABI_ERR_TIMED_OUT (-15ll) /* a bounded wait lapsed */
+#define ABI_ERR_ALREADY_REGISTERED (-7ll)
+#define ABI_ERR_RIGHTS_VIOLATION (-8ll)
+#define ABI_ERR_CAPACITY_EXHAUSTED (-10ll)
+#define ABI_ERR_OUT_OF_RANGE (-11ll)
+#define ABI_ERR_NOT_FOUND (-16ll)   /* absent from this view, including hidden names */
+#define ABI_ERR_UNAVAILABLE (-17ll) /* reserved service without a live provider */
 
 // arg0 = handle (needs the wait right), arg1 = signal mask, arg2 = timeout in nanoseconds. A
 // nonzero mask blocks the calling thread until any bit in it is asserted on the object and returns
@@ -235,6 +241,40 @@
 #define ABI_SYS_THREAD_EXIT 30ull  /* exits only the calling thread; no task exit status */
 #define ABI_THREAD_SIGNAL_TERMINATED 1ull
 
+// arg0 = operation, arg1 = IPC offset of one abi_registry_request. Names are exact,
+// length-delimited byte strings. No path, prefix, version or canonical-name fallback.
+#define ABI_SYS_REGISTRY 31ull
+#define ABI_REGISTRY_NAME_MAX 127u
+
+typedef struct abi_registry_name {
+    uint8_t size;
+    char bytes[ABI_REGISTRY_NAME_MAX];
+} abi_registry_name;
+
+typedef struct abi_registry_request {
+    uint64_t view;   /* CREATE takes boot init's TaskFactory here */
+    uint64_t other;  /* publication handle, alias source view, or enumeration index */
+    uint64_t rights; /* PUBLISH_OBJECT only, exact subset of the source handle */
+    abi_registry_name name;
+    abi_registry_name source; /* ALIAS only, a local name in the source view */
+} abi_registry_request;
+
+// CREATE issues the single administrative view. Its canonical entries cannot be
+// removed or rebound. Publishing needs WRITE on that view. Reserving a name allows
+// clients to distinguish an unavailable provider from a missing name.
+#define ABI_REGISTRY_CREATE 0ull
+#define ABI_REGISTRY_RESERVE 1ull
+#define ABI_REGISTRY_PUBLISH_SERVICE 2ull /* moves a clean WRITE|TRANSFER endpoint on success */
+#define ABI_REGISTRY_PUBLISH_OBJECT 3ull  /* retains a duplicate, never consumes the source */
+// NEW_VIEW and DERIVE return a non-administrative view, empty or snapshotted.
+// Both require READ|DUPLICATE and preserve the source handle's rights.
+#define ABI_REGISTRY_NEW_VIEW 4ull
+#define ABI_REGISTRY_DERIVE 5ull
+#define ABI_REGISTRY_ALIAS 6ull   /* WRITE target, READ|DUPLICATE source */
+#define ABI_REGISTRY_REMOVE 7ull  /* WRITE target */
+#define ABI_REGISTRY_ACQUIRE 8ull /* READ, returns a handle */
+#define ABI_REGISTRY_NAME_AT 9ull /* READ, writes local name at zero-based index, returns size */
+
 // Page-aligned ranges; private snapshot of the source VMO, never an executable-format record.
 // prot must be R, RW, or RX. Successfully mapped bytes are independent of subsequent source writes.
 typedef struct abi_task_build_mapping {
@@ -308,6 +348,7 @@ constexpr uint64_t SYS_TASK_BUILD_START        = ABI_SYS_TASK_BUILD_START;
 constexpr uint64_t SYS_TASK_BUILD_ABORT        = ABI_SYS_TASK_BUILD_ABORT;
 constexpr uint64_t SYS_THREAD_START            = ABI_SYS_THREAD_START;
 constexpr uint64_t SYS_THREAD_EXIT             = ABI_SYS_THREAD_EXIT;
+constexpr uint64_t SYS_REGISTRY                = ABI_SYS_REGISTRY;
 constexpr uint64_t THREAD_SIGNAL_TERMINATED    = ABI_THREAD_SIGNAL_TERMINATED;
 constexpr uint64_t SYS_VMO_CREATE              = ABI_SYS_VMO_CREATE;
 constexpr uint64_t SYS_VMO_MAP                 = ABI_SYS_VMO_MAP;
@@ -364,6 +405,7 @@ constexpr syscall_descriptor SYSCALL_DESCRIPTORS[] = {
     {ABI_SYS_TASK_BUILD_ABORT, 1},
     {ABI_SYS_THREAD_START, 3},
     {ABI_SYS_THREAD_EXIT, 0},
+    {SYS_REGISTRY, 2},
 };
 
 consteval bool syscall_descriptors_are_valid() {

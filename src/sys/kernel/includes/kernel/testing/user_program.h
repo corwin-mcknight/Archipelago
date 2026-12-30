@@ -33,6 +33,48 @@ class UserProgram {
 #endif
     }
 
+    // Small immediate arguments for IPC fixtures (signed 12-bit immediates on RISC-V).
+    void syscall(uint32_t number, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4) {
+#if defined(ARCH_X86_64)
+        byte(0xbe);
+        word(a1);  // esi
+        byte(0xba);
+        word(a2);  // edx
+        byte(0x41);
+        byte(0xba);
+        word(a3);  // r10d
+        byte(0x41);
+        byte(0xb8);
+        word(a4);  // r8d
+#elif defined(ARCH_RISCV64)
+        word((a1 << 20) | 0x593);
+        word((a2 << 20) | 0x613);
+        word((a3 << 20) | 0x693);
+        word((a4 << 20) | 0x713);
+#endif
+        syscall(number, a0);
+    }
+
+    void save_ipc_base() {
+#if defined(ARCH_X86_64)
+        byte(0x48);
+        byte(0x89);
+        byte(0xfb);  // mov rbx, rdi
+#elif defined(ARCH_RISCV64)
+        word(0x50413);  // mv s0, a0
+#endif
+    }
+
+    void store_result_at_ipc_base() {
+#if defined(ARCH_X86_64)
+        byte(0x48);
+        byte(0x89);
+        byte(0x03);  // mov [rbx], rax
+#elif defined(ARCH_RISCV64)
+        word(0x00a43023);  // sd a0, 0(s0)
+#endif
+    }
+
     void block_on_port() {
         syscall(ABI_SYS_PORT_CREATE);
 #if defined(ARCH_X86_64)
@@ -68,7 +110,8 @@ class UserProgram {
 #endif
     }
 
-    ktl::result<ktl::ref<sched::Task>> start(const char* name, ktl::ref<obj::Channel>* parent = nullptr) {
+    ktl::result<ktl::ref<sched::Task>> start(const char* name, ktl::ref<obj::Channel>* parent = nullptr,
+                                             ktl::ref<sched::TaskFactory> factory = {}) {
         sched::TaskConstruction pending;
         size_t length = 0;
         while (name[length]) { ++length; }
@@ -86,11 +129,14 @@ class UserProgram {
         mm::zero_frame(*frame);
         auto stack = pending.map(*memory, 0, STACK_TOP - 4096, 4096, mm::vm_prot::READ | mm::vm_prot::WRITE);
         if (stack.is_err()) { return ktl::err(stack.unwrap_err()); }
-        return sched::start_prepared_user_task(name, pending.release(), BASE, STACK_TOP, parent);
+        return sched::start_prepared_user_task(name, pending.release(), BASE, STACK_TOP, parent, ktl::move(factory));
     }
 
    private:
-    void byte(uint8_t value) { m_bytes[m_size++] = value; }
+    void byte(uint8_t value) {
+        if (m_size == sizeof(m_bytes)) { panic("native test program exceeds its code buffer"); }
+        m_bytes[m_size++] = value;
+    }
     void word(uint32_t value) {
         for (unsigned i = 0; i < 4; ++i) { byte(static_cast<uint8_t>(value >> (8 * i))); }
     }

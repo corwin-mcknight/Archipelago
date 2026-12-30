@@ -27,7 +27,7 @@ After bootstrap, the service manager can scan designated locations and direct in
 
 ## The Coordinator
 
-The kernel launches init directly. For each subsequent task the loader returns the parent end of its bootstrap channel to init. Today this channel carries requests for named services. No separate discovery syscall exists.
+The kernel launches init directly. For each subsequent task the loader returns the parent end of its bootstrap channel to init. The coordinator protocol on this channel is independent of [registry discovery](../Kernel/Capability%20Registry.md) through `SYS_REGISTRY`.
 
 After successful bootstrap, the coordinator serves for the lifetime of the system.
 Until task restart and supervision exist, it is a single point of failure; this is accepted, as it is for the kernel itself.
@@ -76,7 +76,7 @@ Opcode spaces are per-protocol -- the coordinator protocol owns its own numbers,
 The transaction id is what makes one channel carry many conversations.
 A reply carries the request's txid, so replies can arrive arbitrarily late and interleave with unsolicited messages without ambiguity.
 The [[IPC Primitives#Messages|message header region]] of the full design maps onto this envelope when type registration arrives; until then the envelope is a convention between peers.
-The kernel never inspects envelopes in transit -- it speaks the convention only where it is itself a peer, as the coordinator's parent mailing its INITRD message.
+The kernel leaves envelopes in transit opaque. It originates INITRD as init's parent and CONNECTION on dedicated registry publication channels.
 
 ## Names and Connections
 The coordinator handles two requests for service discovery, REGISTER and CONNECT.

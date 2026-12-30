@@ -29,7 +29,7 @@ static_assert(offsetof(abi_message_header, txid) == 8, "txid is the envelope's s
 #endif
 
 // The coordinator protocol: messages on the bootstrap channel between a task and its parent.
-// The kernel speaks INITRD; the rest are the userspace coordinator's. Replies echo the request's
+// The kernel sends INITRD on init's bootstrap channel. Replies echo the request's
 // opcode and txid, with status 0 for success or a negative error. Names are flat lowercase
 // strings, never nul-terminated on the wire -- a name's length is whatever remains of the message
 // after the fixed part, at most ABI_COORD_NAME_MAX bytes. The coordinator refuses a longer name
@@ -56,6 +56,8 @@ static_assert(offsetof(abi_message_header, txid) == 8, "txid is the envelope's s
 //
 // CONNECTION (coordinator -> registrant, unsolicited): a client connected to your name. The
 // payload is the name; one handle rides the message, the server's end of the minted pair.
+// SYS_REGISTRY also sends CONNECTION on dedicated publication channels. In that case
+// the payload is the exact canonical registry name (up to ABI_REGISTRY_NAME_MAX bytes).
 //
 // LAUNCH (task -> coordinator): one read-only VMO, abi_image_payload at offset zero in
 // the payload, no name. A nonzero txid identifies the header-only reply. Success means

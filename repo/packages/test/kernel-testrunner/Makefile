@@ -64,13 +64,15 @@ HOSTED_SRCS := $(wildcard $(HOSTED_DIR)/*.cpp) $(LIVE_SOURCES)/lib/crt/tests/sta
 # core/std/stdlib.cpp also supplies itoa for the formatter the assertion machinery uses.
 SUPPORT_SRCS := $(KSRC)/core/std/stdlib.cpp $(KSRC)/obj/object.cpp $(KSRC)/obj/handle_table.cpp \
 	$(KSRC)/obj/channel.cpp $(KSRC)/obj/socket.cpp $(KSRC)/obj/type_registry.cpp $(KSRC)/task/task.cpp \
+	$(KSRC)/obj/registry_view.cpp $(KSRC)/syscalls/registry.cpp $(KSRC)/syscalls/channel.cpp \
 	$(KSRC)/task/sync/execution_context.cpp $(KSRC)/task/sync/lockdep.cpp \
 	$(KSRC)/task/sync/mutex.cpp $(ELFSRC)/parse.cpp $(ELFSRC)/manifest.cpp $(KSRC)/syscalls/handle.cpp $(KSRC)/syscalls/common.cpp $(KSRC)/task/ipc_range.cpp \
 	$(KSRC)/obj/port.cpp $(KSRC)/mm/slab_heap.cpp $(KSRC)/mm/object_arena.cpp \
 	$(INITRDSRC)/reader.cpp $(FILESSRC)/archive.cpp
 
 AMP_SRCS := $(HOSTED_SRCS) $(SUPPORT_SRCS)
-AMP_OBJS := $(addprefix $(OBJDIR)/,$(addsuffix .o,$(basename $(notdir $(AMP_SRCS)))))
+# The channel object and syscall implementation share a basename.
+AMP_OBJS := $(patsubst $(LIVE_SOURCES)/%.cpp,$(OBJDIR)/%.o,$(AMP_SRCS))
 
 pkg_build:
 	@echo "[plume] Building host test runner"
@@ -78,7 +80,8 @@ pkg_build:
 	python3 $(FILESDIR)/../../shared/mantool.py compile $(ELFSRC)/tests/manifest.json $(OBJDIR)/manifest.bin
 	python3 -c 'import sys; print(",".join(map(str, sys.stdin.buffer.read())))' < $(OBJDIR)/manifest.bin > $(OBJDIR)/manifest.inc
 	@for src in $(AMP_SRCS); do \
-		obj=$(OBJDIR)/$$(basename $$src .cpp).o; \
+		rel=$${src#$(LIVE_SOURCES)/}; obj=$(OBJDIR)/$${rel%.cpp}.o; \
+		mkdir -p $$(dirname $$obj); \
 		echo "  CXX (amplifier) $$src"; \
 		$(CXX) $(AMP_FLAGS) $(INC_KERNEL) $(INC_CRT) -c $$src -o $$obj || exit 1; \
 	done

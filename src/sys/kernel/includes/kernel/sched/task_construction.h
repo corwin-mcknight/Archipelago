@@ -5,6 +5,7 @@
 #include <kernel/obj/object.h>
 #include <kernel/obj/type_registry.h>
 
+#include <ktl/atomic>
 #include <ktl/result>
 
 namespace kernel::sched {
@@ -17,9 +18,17 @@ class TaskFactory : public obj::Object {
    public:
     DECLARE_OBJECT_TYPE(TaskFactory, obj::type_ids::TASK_FACTORY)
     TaskFactory() : Object(TYPE_ID) {}
+    // Boot init alone can create the registry once. Transferring construction
+    // authority to a loader never transfers this initial binding.
+    void enable_registry_for(obj::ObjectId init) { m_registry_owner.store(init); }
+    bool claim_registry(obj::ObjectId caller) { return caller != 0 && m_registry_owner.compare_exchange(caller, 0); }
+
     static ktl::result<void> register_type(obj::TypeRegistry& registry) {
         return registry.register_type(TYPE_ID, "task_factory", obj::RIGHT_WRITE | obj::RIGHT_DUPLICATE);
     }
+
+   private:
+    ktl::atomic<obj::ObjectId> m_registry_owner{0};
 };
 
 // Bound to one task by identity, without retaining it through its own handle table.
