@@ -1,9 +1,8 @@
 #pragma once
 
+#include <std/new.h>
 #include <stddef.h>
 #include <stdint.h>
-
-#include <std/new.h>
 
 #include <ktl/atomic>
 #include <ktl/utility>
@@ -89,6 +88,33 @@ template <typename T> class ref {
 
     bool operator==(const ref& other) const { return m_block == other.m_block; }
     bool operator!=(const ref& other) const { return m_block != other.m_block; }
+
+    // Non-owning link in a list removed by the target's destructor. The caller
+    // must hold the same lock as that removal for the entire try_pin(). This
+    // keeps the control block allocated even if the strong count has hit zero.
+    // A link cannot outlive its list entry and cannot resurrect a dying object.
+    class guarded_link {
+       public:
+        guarded_link() = default;
+        explicit guarded_link(const ref& owner) : m_ptr(owner.get()), m_block(owner.control_block()) {}
+
+        ref try_pin() const {
+            if (!m_block) { return {}; }
+            auto count = m_block->ref_count.load(memory_order::relaxed);
+            while (count != 0) {
+                if (count == UINT32_MAX) { panic("ktl::ref strong count overflow"); }
+                if (m_block->ref_count.compare_exchange(count, count + 1, memory_order::acquire,
+                                                        memory_order::relaxed)) {
+                    return ref(m_ptr, m_block);
+                }
+            }
+            return {};
+        }
+
+       private:
+        T* m_ptr                                = nullptr;
+        detail::ref_control_block_base* m_block = nullptr;
+    };
 
     // Internal: used by converting constructors
     detail::ref_control_block_base* control_block() const { return m_block; }

@@ -111,7 +111,7 @@ The same script calls the PMM's `free()` with synthetic frame descriptors and ch
 
 ### Hosted concurrency
 
-`make host-tsan` runs real pthreads under ThreadSanitizer. The grant harness races installation and ordinary inheritance against revocation, then checks that no revoked branch remains usable. Its host mutex adapter uses acquire and release with a scheduling yield on contention. The freestanding entitlement tests exercise the kernel mutex, scheduler, port wakeup and teardown in each guest.
+`make host-tsan` runs real pthreads under ThreadSanitizer. The grant harness races installation and ordinary inheritance against revocation, then checks that no revoked branch remains usable. The same lane runs a slow subscriber alongside a consumer that alternates unbinding and closing ports during grant changes. The hosted port tests also force a last-handle close during wakeup under ASan. The host mutex adapter uses acquire and release with a scheduling yield on contention. The freestanding entitlement tests exercise the kernel mutex, scheduler, port wakeup and teardown in each guest.
 
 ## How It Works
 When `CONFIG_KERNEL_TESTING` is enabled (the default), the [[Shell|kernel shell]] provides the `test` command group.

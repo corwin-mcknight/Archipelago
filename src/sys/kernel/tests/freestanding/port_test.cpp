@@ -16,7 +16,7 @@ KTEST_CASE(port_wait_wakes_through_binding) {
     auto port  = ktl::make_ref<Port>();
     auto event = ktl::make_ref<Event>();
     KTEST_REQUIRE_TRUE(port && event);
-    KTEST_REQUIRE_TRUE(port->bind(event, 9, 0b1).is_ok());
+    KTEST_REQUIRE_TRUE(Port::bind(port, event, 9, 0b1).is_ok());
 
     auto signal_soon = [&] {
         kernel::sched::sleep_ticks(2);

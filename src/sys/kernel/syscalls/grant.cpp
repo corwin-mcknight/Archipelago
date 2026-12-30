@@ -122,7 +122,7 @@ uint64_t sys_entitlement(sched::Thread& self, uint64_t operation, uint64_t a, ui
             if (set.is_err()) { return errc_of(set.unwrap_err()); }
             auto port = table.get<Port>(unpack_handle(b), RIGHT_WRITE);
             if (port.is_err()) { return errc_of(port.unwrap_err()); }
-            return status(set.unwrap()->watch(*port.unwrap(), c));
+            return status(set.unwrap()->watch(port.unwrap(), c));
         }
         case ABI_GRANT_CREATE:
         case ABI_GRANT_DERIVE: return install_grant(self, operation == ABI_GRANT_DERIVE, handle, b);

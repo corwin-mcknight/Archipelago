@@ -761,7 +761,7 @@ uint64_t sys_object_wait(uint64_t h, uint64_t mask, uint64_t) {
 }
 uint64_t sys_port_create() { return pack_handle(handles.emplace<Port>(Port::DEFAULT_RIGHTS).unwrap()); }
 uint64_t sys_port_bind(uint64_t port, uint64_t h, uint64_t key, uint64_t mask) {
-    auto result = handles.get<Port>(unpack_handle(port)).unwrap()->bind(channel(h), key, mask);
+    auto result = Port::bind(handles.get<Port>(unpack_handle(port)).unwrap(), channel(h), key, mask);
     return result.is_ok() ? 0 : static_cast<uint64_t>(result.unwrap_err());
 }
 uint64_t sys_port_unbind(uint64_t port, uint64_t key) {

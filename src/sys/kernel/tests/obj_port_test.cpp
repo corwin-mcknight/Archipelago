@@ -23,7 +23,7 @@ KTEST_CASE(obj_port_packet_delivery) {
     auto event = ktl::make_ref<Event>();
     KTEST_REQUIRE_TRUE(port && event);
 
-    KTEST_REQUIRE_TRUE(port->bind(event, 0x5E55, 0b11).is_ok());
+    KTEST_REQUIRE_TRUE(Port::bind(port, event, 0x5E55, 0b11).is_ok());
     KTEST_EXPECT_TRUE((port->signals() & Port::SIGNAL_READABLE) == 0);
 
     event->signal_set(0b01);
@@ -54,7 +54,7 @@ KTEST_CASE(obj_port_bind_asserted_and_unbind) {
     KTEST_REQUIRE_TRUE(port && event);
 
     event->signal_set(0b100);
-    KTEST_REQUIRE_TRUE(port->bind(event, 7, 0b100).is_ok());
+    KTEST_REQUIRE_TRUE(Port::bind(port, event, 7, 0b100).is_ok());
     KTEST_EXPECT_TRUE((port->signals() & Port::SIGNAL_READABLE) != 0);
 
     KTEST_EXPECT_TRUE(port->unbind(7) == 1);
@@ -72,7 +72,7 @@ KTEST_CASE(obj_port_binding_pins_object) {
     bool destroyed = false;
     {
         auto watched = ktl::make_ref<TestObjA>(&destroyed);
-        KTEST_REQUIRE_TRUE(port->bind(watched, 1, 0b1).is_ok());
+        KTEST_REQUIRE_TRUE(Port::bind(port, watched, 1, 0b1).is_ok());
     }
     KTEST_EXPECT_FALSE(destroyed);
     KTEST_EXPECT_TRUE(port->unbind(1) == 1);
@@ -87,8 +87,8 @@ KTEST_CASE(obj_port_teardown_releases_bindings) {
         auto port = ktl::make_ref<Port>();
         auto a    = ktl::make_ref<TestObjA>(&destroyed_a);
         auto b    = ktl::make_ref<TestObjA>(&destroyed_b);
-        KTEST_REQUIRE_TRUE(port->bind(a, 1, 0b1).is_ok());
-        KTEST_REQUIRE_TRUE(port->bind(b, 2, 0b1).is_ok());
+        KTEST_REQUIRE_TRUE(Port::bind(port, a, 1, 0b1).is_ok());
+        KTEST_REQUIRE_TRUE(Port::bind(port, b, 2, 0b1).is_ok());
         a.reset();
         b.reset();
         KTEST_EXPECT_ALL(!destroyed_a, !destroyed_b, port->binding_count() == 2);
@@ -102,8 +102,8 @@ KTEST_CASE(obj_port_two_sources_fifo) {
     auto port   = ktl::make_ref<Port>();
     auto first  = ktl::make_ref<Event>();
     auto second = ktl::make_ref<Event>();
-    KTEST_REQUIRE_TRUE(port->bind(first, 100, 0b1).is_ok());
-    KTEST_REQUIRE_TRUE(port->bind(second, 200, 0b1).is_ok());
+    KTEST_REQUIRE_TRUE(Port::bind(port, first, 100, 0b1).is_ok());
+    KTEST_REQUIRE_TRUE(Port::bind(port, second, 200, 0b1).is_ok());
 
     second->signal_set(0b1);
     first->signal_set(0b1);
@@ -122,8 +122,8 @@ KTEST_CASE(obj_port_drain_during_wake) {
     auto port  = ktl::make_ref<Port>();
     auto event = ktl::make_ref<Event>();
     KTEST_REQUIRE_TRUE(port && event);
-    KTEST_REQUIRE_TRUE(port->bind(event, 1, 1).is_ok());
-    KTEST_REQUIRE_TRUE(port->bind(event, 2, 1).is_ok());
+    KTEST_REQUIRE_TRUE(Port::bind(port, event, 1, 1).is_ok());
+    KTEST_REQUIRE_TRUE(Port::bind(port, event, 2, 1).is_ok());
 
     static Port::Packet first;
     wake_hook = [](Object* object) {
@@ -138,4 +138,27 @@ KTEST_CASE(obj_port_drain_during_wake) {
     KTEST_REQUIRE_TRUE(port->dequeue(second));
     KTEST_EXPECT_ALL(first.key != second.key, first.signals == 1, second.signals == 1);
     KTEST_EXPECT_FALSE(port->dequeue(second));
+}
+
+// Another consumer can close the last handle as soon as the notification wakes it.
+// The signal path still has to finish the current wake and resume its binding scan.
+KTEST_CASE(obj_port_last_handle_closed_during_notification) {
+    static ktl::ref<Port> closing;
+    closing        = ktl::make_ref<Port>();
+    auto surviving = ktl::make_ref<Port>();
+    auto event     = ktl::make_ref<Event>();
+    KTEST_REQUIRE_TRUE(closing && surviving && event);
+    KTEST_REQUIRE(Port::bind(surviving, event, 1, 1));
+    KTEST_REQUIRE(Port::bind(closing, event, 2, 1));
+    wake_hook = [](Object* object) {
+        if (object != closing.get()) { return; }
+        wake_hook = nullptr;
+        closing.reset();
+    };
+    event->signal_set(1);
+    wake_hook = nullptr;
+    Port::Packet packet;
+    KTEST_EXPECT_FALSE(closing);
+    KTEST_REQUIRE_TRUE(surviving->dequeue(packet));
+    KTEST_EXPECT_ALL(packet.key == 1, packet.signals == 1, event.ref_count() == 2);
 }

@@ -22,7 +22,7 @@ uint64_t sys_port_bind(sched::Thread& self, uint64_t port_handle, uint64_t objec
     auto object = task->handles().verify(unpack_handle(object_handle), RIGHT_WAIT);
     if (object.is_err()) { return errc_of(object.unwrap_err()); }
 
-    auto bound = port.unwrap()->bind(ktl::move(object.unwrap().object), key, static_cast<uint32_t>(mask));
+    auto bound = Port::bind(port.unwrap(), ktl::move(object.unwrap().object), key, static_cast<uint32_t>(mask));
     return bound.is_ok() ? 0 : errc_of(bound.unwrap_err());
 }
 

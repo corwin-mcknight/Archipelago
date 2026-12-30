@@ -11,7 +11,7 @@ TSAN_ATOMIC   := $(OBJDIR)/tsan-atomic
 TSAN_LOG_RING := $(OBJDIR)/tsan-log-ring
 TSAN_ENTITLEMENT := $(OBJDIR)/tsan-entitlement
 ENTITLEMENT_SRCS := $(KSRC)/tests/tsan/entitlement_tsan.cpp $(KSRC)/obj/entitlement.cpp $(KSRC)/obj/object.cpp \
-	$(KSRC)/obj/type_registry.cpp $(KSRC)/task/sync/lockdep.cpp
+	$(KSRC)/obj/type_registry.cpp $(KSRC)/obj/port.cpp $(KSRC)/mm/object_arena.cpp $(KSRC)/task/sync/lockdep.cpp
 
 INC_KERNEL := -I $(KSRC)/includes/std -I $(KSRC)/includes
 

@@ -25,7 +25,7 @@ struct port_binding {
     bool pending             = false;  // queued on the port's ready list
     uint32_t pending_signals = 0;
     ktl::ref<Object> object;
-    Port* port               = nullptr;
+    ktl::ref<Port>::guarded_link port;
     port_binding* obj_next   = nullptr;  // the watched object's binding list (doubly linked)
     port_binding* obj_prev   = nullptr;
     port_binding* port_next  = nullptr;  // the port's list of all its bindings
@@ -58,7 +58,7 @@ class Port : public Object {
     // Subscribe `object`'s signals under `mask`, delivering `key` with each packet. Takes the
     // reference: the object stays alive while bound. A signal already asserted at bind queues a
     // packet immediately, so binding a readable channel cannot miss its existing messages.
-    ktl::result<void> bind(ktl::ref<Object> object, uint64_t key, uint32_t mask);
+    static ktl::result<void> bind(const ktl::ref<Port>& port, ktl::ref<Object> object, uint64_t key, uint32_t mask);
 
     // Drop every binding with `key`, pending packets included; returns how many were dropped.
     size_t unbind(uint64_t key);

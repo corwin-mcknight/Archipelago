@@ -109,7 +109,7 @@ KTEST_CASE(entitlement_revoke_wakes_port_and_teardown_unlinks_watch) {
         {
             KTEST_UNWRAP(child, EntitlementSet::inherit(sender));
             KTEST_REQUIRE(child->declare(4, CAMERA, true));
-            KTEST_REQUIRE(child->watch(*port, 42));
+            KTEST_REQUIRE(child->watch(port, 42));
             auto revoke = [&] {
                 sleep_ticks(2);
                 source->revoke();

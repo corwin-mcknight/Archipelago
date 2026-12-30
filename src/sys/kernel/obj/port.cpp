@@ -30,7 +30,7 @@ void Port::unlink_from_object(port_binding* binding) {
     Object* watched = binding->object.get();
     if (binding->obj_prev != nullptr) { binding->obj_prev->obj_next = binding->obj_next; }
     if (binding->obj_next != nullptr) { binding->obj_next->obj_prev = binding->obj_prev; }
-    if (watched->m_bindings == binding) { watched->m_bindings = binding->obj_next; }
+    if (watched->m_bound_ports.load() == binding) { watched->m_bound_ports.store(binding->obj_next); }
     binding->obj_next = nullptr;
     binding->obj_prev = nullptr;
 }
@@ -46,8 +46,8 @@ void Port::enqueue_ready(port_binding* binding) {
     m_ready_tail = binding;
 }
 
-ktl::result<void> Port::bind(ktl::ref<Object> object, uint64_t key, uint32_t mask) {
-    if (!object) { return ktl::err(ktl::errc::null_argument); }
+ktl::result<void> Port::bind(const ktl::ref<Port>& port, ktl::ref<Object> object, uint64_t key, uint32_t mask) {
+    if (!port || !object) { return ktl::err(ktl::errc::null_argument); }
     if (mask == 0) { return ktl::err(ktl::errc::invalid_operation); }
 
     void* slot = g_binding_arena.alloc();
@@ -56,30 +56,30 @@ ktl::result<void> Port::bind(ktl::ref<Object> object, uint64_t key, uint32_t mas
     binding->key    = key;
     binding->mask   = mask;
     binding->object = ktl::move(object);
-    binding->port   = this;
+    binding->port   = ktl::ref<Port>::guarded_link(port);
 
     bool pended     = false;
     {
         kernel::synchronization::critical_lock_guard guard(g_port_lock);
         Object* watched   = binding->object.get();
         binding->sequence = ++g_binding_sequence;
-        binding->obj_next = watched->m_bindings;
-        if (watched->m_bindings != nullptr) { watched->m_bindings->obj_prev = binding; }
-        watched->m_bindings = binding;
-        binding->port_next  = m_bindings;
-        m_bindings          = binding;
+        binding->obj_next = watched->m_bound_ports.load();
+        if (binding->obj_next) { binding->obj_next->obj_prev = binding; }
+        watched->m_bound_ports.store(binding);
+        binding->port_next = port->m_bindings;
+        port->m_bindings   = binding;
 
-        // A signal already inside the mask queues immediately: binding a readable channel must
-        // not wait for a fresh transition that may never come.
-        uint32_t asserted   = watched->signals() & mask;
+        // Sequential consistency on both sides means either signal_set sees the
+        // published head or this check sees an already asserted signal.
+        uint32_t asserted  = watched->m_signals.load() & mask;
         if (asserted != 0) {
             binding->pending         = true;
             binding->pending_signals = asserted;
-            enqueue_ready(binding);
+            port->enqueue_ready(binding);
             pended = true;
         }
     }
-    if (pended) { signal_set(SIGNAL_READABLE); }
+    if (pended) { port->signal_set(SIGNAL_READABLE); }
     return ktl::result<void>::ok();
 }
 
@@ -185,10 +185,11 @@ void port_notify(Object* object, uint32_t previous, uint32_t current) {
     // so resume strictly below the last delivery without retaining a pointer across unlock.
     uint64_t cursor = 0;
     for (;;) {
-        Port* to_signal = nullptr;
+        ktl::ref<Port> to_signal;
         {
             kernel::synchronization::critical_lock_guard guard(g_port_lock);
-            for (port_binding* binding = object->m_bindings; binding != nullptr; binding = binding->obj_next) {
+            for (port_binding* binding = object->m_bound_ports.load(); binding != nullptr;
+                 binding               = binding->obj_next) {
                 if (cursor != 0 && binding->sequence >= cursor) { continue; }
                 uint32_t hits = current & binding->mask;
                 if (hits == 0) { continue; }
@@ -197,15 +198,18 @@ void port_notify(Object* object, uint32_t previous, uint32_t current) {
                     continue;
                 }
                 if ((previous & binding->mask) != 0) { continue; }  // no edge: was already matched
+                // The last handle can close as soon as we release the lock.
+                // Pin for the entire wake, or skip a port already tearing down.
+                to_signal = binding->port.try_pin();
+                if (!to_signal) { continue; }
                 binding->pending         = true;
                 binding->pending_signals = hits;
-                binding->port->enqueue_ready(binding);
-                cursor    = binding->sequence;
-                to_signal = binding->port;
+                to_signal->enqueue_ready(binding);
+                cursor = binding->sequence;
                 break;
             }
         }
-        if (to_signal == nullptr) { return; }
+        if (!to_signal) { return; }
         to_signal->signal_set(Port::SIGNAL_READABLE);
     }
 }

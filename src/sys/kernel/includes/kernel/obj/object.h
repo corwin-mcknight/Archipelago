@@ -10,6 +10,8 @@
 
 namespace kernel::obj {
 
+struct port_binding;
+
 class Object {
    public:
     explicit Object(TypeId type_id);
@@ -44,10 +46,9 @@ class Object {
     const char* m_name = nullptr;
     ktl::atomic<uint32_t> m_signals{0};
     kernel::sched::wait_queue m_waiters;
-    // Port bindings watching this object's signals (obj/port.cpp), guarded by the port
-    // subsystem's lock. Each binding holds a strong reference to this object, so a non-empty
-    // list means the object cannot be mid-destruction.
-    struct port_binding* m_bindings = nullptr;
+    // Only signal_set's empty-list check may read this head outside the port lock.
+    // The lock still protects every link traversal and the lifetime of each binding.
+    ktl::atomic<port_binding*> m_bound_ports{nullptr};
 
     static ObjectId allocate_id();
 };
@@ -58,9 +59,8 @@ void obj_init();
 /// layer in kernel builds and stubbed by the host runner (hosted tests see signal bits only).
 void object_signal_wake(Object* obj);
 
-/// Deliver a signal transition to the port bindings watching `object` (obj/port.cpp). Called by
-/// signal_set only when the binding list is (racily) non-empty; bind's asserted-at-bind check
-/// covers the transition a racing bind could miss.
+/// Deliver a signal transition to the port bindings watching `object` (obj/port.cpp).
+/// Re-read the list under the lock. The caller's nonempty observation may already be stale.
 void port_notify(Object* object, uint32_t previous, uint32_t current);
 
 }  // namespace kernel::obj
