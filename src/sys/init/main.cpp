@@ -6,6 +6,7 @@
 #include <fileservice/protocol.h>
 #include <initrd/initrd.h>
 #include <snapshot.h>
+#include <startup.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys.h>
@@ -37,7 +38,7 @@ constexpr size_t MSG_CAP           = 2048;
 constexpr uint64_t KEY_SELF        = 1;
 constexpr uint64_t KEY_CHILD_BASE  = 0x100;
 constexpr size_t MAX_BOOTSTRAP     = bootstrap::MAX_SERVICES;
-constexpr size_t MAX_CHILDREN      = MAX_BOOTSTRAP + 1;  // Room for the shell after provider registration.
+constexpr size_t MAX_CHILDREN      = MAX_BOOTSTRAP + 1;  // Leave one slot for a legacy IMAGE request.
 constexpr size_t MAX_REGISTRATIONS = 8;
 constexpr size_t MAX_PENDING       = 8;
 constexpr size_t NAME_CAP          = ABI_COORD_NAME_MAX;
@@ -76,6 +77,7 @@ registration g_names[MAX_REGISTRATIONS];
 pending_connect g_pending[MAX_PENDING];
 uint64_t g_port;
 uint64_t g_factory;
+uint64_t g_registry;
 uint64_t g_loader_task    = UINT64_MAX;
 uint64_t g_loader_mailbox = UINT64_MAX;
 uint64_t g_load_txid      = 0;
@@ -222,23 +224,51 @@ struct Terminal {
     uint64_t handles[3]{};
     size_t count = 0;
 
-    bool send(uint64_t mailbox) {
-        const abi_message_header header{ABI_COORD_OP_STDIO, 0, 0};
-        sys_copy_out(0, &header, sizeof(header));
-        sys_copy_out(HANDLE_AT, handles, count * sizeof(uint64_t));
-        if (sys_is_error(sys_channel_send(mailbox, 0, sizeof(header), HANDLE_AT, count))) { return false; }
-        count = 0;
+    bool attach(startup& packet) {
+        uint16_t* slots[] = {&packet.record.input, &packet.record.output, &packet.record.diagnostic};
+        for (size_t i = 0; i < count; ++i) {
+            if (!startup_attach(&packet, slots[i], handles[i])) { return false; }
+            handles[i] = STARTUP_NONE;
+        }
         return true;
     }
 
     ~Terminal() {
-        for (size_t i = 0; i < count; ++i) { (void)sys_handle_close(handles[i]); }
+        for (size_t i = 0; i < count; ++i) {
+            if (handles[i] != STARTUP_NONE) { (void)sys_handle_close(handles[i]); }
+        }
     }
 };
 
-// Start an ordinary image through the loader. Both initrd bootstrap and explicit IMAGE mail use
-// this path. It consumes the VMO on success and failure.
-bool spawn_image(uint64_t vmo, uint64_t image_size, const char* name, size_t name_len, Terminal* terminal = nullptr,
+struct Launch {
+    startup packet;
+    Launch() { startup_init(&packet); }
+    ~Launch() { startup_close(&packet); }
+};
+
+// Native applications close their startup channel before entering app_main.
+// Return a task handle to the launcher without tracking the mailbox as a service.
+uint64_t launch_application(uint64_t image, uint64_t size, const char* name, size_t length, Launch& launch) {
+    const auto result = load_via_service(image, size, name, length);
+    if (sys_is_error(result)) { return result; }
+    uint64_t handles[2];
+    sys_copy_in(handles, SPAWN_AT, sizeof(handles));
+    const auto task      = handles[0];
+    const auto mailbox   = handles[1];
+    const bool delivered = !sys_handle_restrict(task, ABI_RIGHT_READ | ABI_RIGHT_WRITE | ABI_RIGHT_WAIT) &&
+                           startup_send(mailbox, &launch.packet);
+    (void)sys_handle_close(mailbox);
+    if (!delivered) {
+        (void)sys_task_kill(task);
+        (void)sys_handle_close(task);
+        return static_cast<uint64_t>(ABI_ERR_INVALID_OPERATION);
+    }
+    log_name("coord: spawned ", name, length);
+    return task;
+}
+
+// Services and legacy IMAGE clients keep their coordinator mailbox.
+bool spawn_image(uint64_t vmo, uint64_t image_size, const char* name, size_t name_len,
                  size_t* child_slot_out = nullptr) {
     if (name_len == 0 || name_len > NAME_CAP) {
         // Refused rather than truncated: a child spawned under a shortened identity would then
@@ -286,15 +316,6 @@ bool spawn_image(uint64_t vmo, uint64_t image_size, const char* name, size_t nam
         (void)sys_task_kill(g_children[slot].task);
         (void)sys_handle_close(g_children[slot].task);
         (void)sys_handle_close(g_children[slot].mailbox);
-        g_children[slot].used = false;
-        return false;
-    }
-    if (terminal && !terminal->send(handles[1])) {
-        sys_print("coord: shell stream endowment failed\n");
-        (void)sys_port_unbind(g_port, KEY_CHILD_BASE + slot);
-        (void)sys_task_kill(handles[0]);
-        (void)sys_handle_close(handles[0]);
-        (void)sys_handle_close(handles[1]);
         g_children[slot].used = false;
         return false;
     }
@@ -521,7 +542,7 @@ bool start_member(size_t i, uint64_t& archive, size_t size) {
     auto handle = copy_image(image.data, image.size);
     if (sys_is_error(handle)) { return false; }
     if (!i) { return start_loader(handle, image.size); }
-    if (!spawn_image(handle, image.size, spec.name, spec.length, nullptr, &boot.slots[i])) { return false; }
+    if (!spawn_image(handle, image.size, spec.name, spec.length, &boot.slots[i])) { return false; }
     const size_t slot = boot.slots[i];
     auto& child       = g_children[slot];
     for (const auto& d : manifest) {
@@ -622,25 +643,31 @@ bool bootstrap_archive(const void* bytes, size_t size, uint64_t& archive, bool i
     return true;
 }
 
-// One private request before entering the coordinator event loop. The executor
-// receives a fresh file service connection, never the loader or its factory.
+// Each connection has its own request stream. The shell owns a fresh root even
+// if the executor still has replies queued on its private connection.
+uint64_t file_connection(const bootstrap::Member& files) {
+    const auto server = mailbox(static_cast<size_t>(&files - boot.config.members));
+    if (sys_is_error(sys_channel_create(PAIR_AT))) { return STARTUP_NONE; }
+    uint64_t ends[2];
+    sys_copy_in(ends, PAIR_AT, sizeof(ends));
+    if (sys_is_error(send_message(server, ABI_COORD_OP_CONNECTION, 0, 0, files.name, files.length, &ends[0]))) {
+        (void)sys_handle_close(ends[0]);
+        (void)sys_handle_close(ends[1]);
+        return STARTUP_NONE;
+    }
+    return ends[1];
+}
+
 bool start_shell(Terminal& terminal) {
     const auto* worker = boot.config.find("executor");
     const auto* files  = boot.config.find(fileservice::NAME);
     if (!worker || !worker->phase || !files || !files->phase) { return false; }
     const auto channel = mailbox(static_cast<size_t>(worker - boot.config.members));
-    const auto server  = mailbox(static_cast<size_t>(files - boot.config.members));
-    if (sys_is_error(sys_channel_create(PAIR_AT))) { return false; }
-    uint64_t ends[2];
-    sys_copy_in(ends, PAIR_AT, sizeof(ends));
-    if (sys_is_error(send_message(server, ABI_COORD_OP_CONNECTION, 0, 0, files->name, files->length, &ends[0]))) {
-        (void)sys_handle_close(ends[0]);
-        (void)sys_handle_close(ends[1]);
-        return false;
-    }
+    const auto root    = file_connection(*files);
+    if (root == STARTUP_NONE) { return false; }
     constexpr char path[] = "/boot/bin/shell.elf";
-    if (sys_is_error(send_message(channel, executor::PREPARE, 0, 1, path, sizeof(path) - 1, &ends[1]))) {
-        (void)sys_handle_close(ends[1]);
+    if (sys_is_error(send_message(channel, executor::PREPARE, 0, 1, path, sizeof(path) - 1, &root))) {
+        (void)sys_handle_close(root);
         return false;
     }
     auto signals = sys_object_wait(channel, ABI_CHANNEL_SIGNAL_READABLE | ABI_CHANNEL_SIGNAL_PEER_CLOSED,
@@ -670,7 +697,31 @@ bool start_shell(Terminal& terminal) {
     abi_image_payload payload;
     sys_copy_in(&image, ARRIVE_AT, sizeof(image));
     sys_copy_in(&payload, MSG_AT + sizeof(reply), sizeof(payload));
-    return spawn_image(image, payload.size_bytes, "shell", 5, &terminal);
+    Launch launch;
+    auto& packet         = launch.packet;
+    const auto directory = file_connection(*files);
+    if (!startup_directory(&packet, "/", directory)) {
+        if (directory != STARTUP_NONE) { (void)sys_handle_close(directory); }
+        (void)sys_handle_close(image);
+        return false;
+    }
+    // The bootstrap shell has no declared services. Its directory is an explicit endowment.
+    const auto view = sys_registry_new_view(g_registry);
+    if (sys_is_error(view) || sys_handle_restrict(view, ABI_RIGHT_READ) ||
+        !startup_attach(&packet, &packet.record.view, view)) {
+        if (!sys_is_error(view)) { (void)sys_handle_close(view); }
+        (void)sys_handle_close(image);
+        return false;
+    }
+    if (!terminal.attach(packet) || (!terminal.count && !startup_add_string(&packet, "/boot/etc/shell.rc"))) {
+        (void)sys_handle_close(image);
+        return false;
+    }
+    const auto task = launch_application(image, payload.size_bytes, "shell", 5, launch);
+    if (sys_is_error(task)) { return false; }
+    // The initial shell runs independently of init's handle.
+    (void)sys_handle_close(task);
+    return true;
 }
 
 // The second bootstrap message is exactly one opaque INITRD VMO. Archive parsing stays here,
@@ -864,6 +915,12 @@ extern "C" int main() {
     }
 
     sys_copy_in(&g_factory, ARRIVE_AT + 3 * sizeof(uint64_t), sizeof(g_factory));
+    // Only init can create the registry, before handing the factory to the loader.
+    g_registry = sys_registry_create(g_factory);
+    if (sys_is_error(g_registry)) {
+        sys_print("coord: registry creation failed\n");
+        return 1;
+    }
     g_port = sys_port_create();
     if (sys_is_error(g_port) ||
         sys_is_error(sys_port_bind(g_port, abi::syscall::BOOTSTRAP_HANDLE, KEY_SELF,
