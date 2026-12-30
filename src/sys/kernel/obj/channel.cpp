@@ -181,36 +181,37 @@ ktl::result<void> Channel::enqueue(MessageBuffer message, const sched::Task& sen
 }
 
 ktl::result<MessageBuffer> Channel::read(size_t max_bytes, size_t max_handles) {
-    // Declared before the guard: a discarded message's destructor closes escrowed handles, which
-    // can destroy another endpoint -- of this very pair in the worst case -- so it must run after
-    // the state lock is released.
-    MessageBuffer discarded;
-    kernel::synchronization::lock_guard guard(m_state->lock);
-    auto& queue = m_state->inbound[m_side];
-    if (queue.count == 0) {
-        bool peer_alive = m_state->ends[m_side ^ 1] != nullptr;
-        return ktl::err(peer_alive ? ktl::errc::would_block : ktl::errc::peer_closed);
-    }
+    // Keep the removed message alive beyond the queue lock. Both looking up an
+    // offered endpoint and discarding oversized cargo may block on the handle table.
+    MessageBuffer message;
+    bool offer;
+    {
+        kernel::synchronization::lock_guard guard(m_state->lock);
+        auto& queue = m_state->inbound[m_side];
+        if (queue.count == 0) {
+            bool peer_alive = m_state->ends[m_side ^ 1] != nullptr;
+            return ktl::err(peer_alive ? ktl::errc::would_block : ktl::errc::peer_closed);
+        }
 
-    // An oversized front message is consumed and discarded, not left queued: READABLE is
-    // edge-observed by ports, so a message nobody can ever receive would otherwise wedge the
-    // endpoint (and every message behind it) forever.
-    bool oversized = queue.slots[queue.head].size() > max_bytes || queue.slots[queue.head].handle_count() > max_handles;
+        // An oversized front message is consumed and discarded, not left queued: READABLE is
+        // edge-observed by ports, so a message nobody can ever receive would otherwise wedge the
+        // endpoint (and every message behind it) forever.
+        bool oversized =
+            queue.slots[queue.head].size() > max_bytes || queue.slots[queue.head].handle_count() > max_handles;
 
-    bool was_full  = queue.count == QUEUE_DEPTH;
-    MessageBuffer message = ktl::move(queue.slots[queue.head]);
-    queue.head            = (queue.head + 1) % QUEUE_DEPTH;
-    queue.count--;
+        bool was_full = queue.count == QUEUE_DEPTH;
+        message       = ktl::move(queue.slots[queue.head]);
+        queue.head    = (queue.head + 1) % QUEUE_DEPTH;
+        queue.count--;
 
-    if (queue.count == 0) { signal_clear(SIGNAL_READABLE); }
-    if (was_full) {
-        if (Channel* peer = m_state->ends[m_side ^ 1]) { peer->signal_set(SIGNAL_WRITABLE); }
+        if (queue.count == 0) { signal_clear(SIGNAL_READABLE); }
+        if (was_full) {
+            if (Channel* peer = m_state->ends[m_side ^ 1]) { peer->signal_set(SIGNAL_WRITABLE); }
+        }
+        if (oversized) { return ktl::err(ktl::errc::truncated); }
+        offer = m_state->provider == id() && message.m_handle_count == 1;
     }
-    if (oversized) {
-        discarded = ktl::move(message);
-        return ktl::err(ktl::errc::truncated);
-    }
-    if (m_state->provider == id() && message.m_handle_count == 1) {
+    if (offer) {
         auto server = sched::kernel_task()->handles().get<Channel>(message.m_handles[0]);
         if (server.is_ok()) { server.unwrap()->m_state->pending_provider.store(0); }
     }
