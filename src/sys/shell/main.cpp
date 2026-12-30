@@ -190,6 +190,8 @@ struct Session {
     uint64_t root;
     uint64_t view;
     shell::Path cwd;
+    uint64_t control    = STARTUP_NONE;
+    uint64_t generation = 0;
 };
 
 Result change_directory(Session& session, const char* input) {
@@ -230,13 +232,64 @@ Result launch_error(executor::Status status) {
     }
 }
 
-Result wait_foreground(uint64_t task) {
+// Each launch has a private port. The terminal echoes the current generation
+// for Ctrl-C, so a delayed notification can never target the next command.
+struct Foreground {
+    static constexpr uint64_t INTERRUPT = 1, DONE = 2;
+    uint64_t control    = STARTUP_NONE;
+    uint64_t generation = 0;
+    Endpoint port;
+
+    bool notify(uint64_t value) const {
+        return streams::write(reinterpret_cast<const char*>(&value), sizeof(value), control);
+    }
+
+    bool begin(Session& session) {
+        if (session.control == STARTUP_NONE) { return true; }
+        port.handle = sys_port_create();
+        if (sys_is_error(port.handle) ||
+            sys_port_bind(port.handle, session.control, INTERRUPT, ABI_SOCKET_SIGNAL_READABLE)) {
+            return false;
+        }
+        control = session.control;
+        if (!++session.generation) { ++session.generation; }
+        generation = session.generation;
+        return notify(generation);
+    }
+
+    bool interrupted() const {
+        // Drain stale notifications completely so the next readable edge wakes us.
+        while (sys_socket_read(control, 0, sizeof(generation)) == sizeof(generation)) {
+            if (field<uint64_t>(0) == generation) { return true; }
+        }
+        return false;
+    }
+
+    bool wait(uint64_t task) {
+        if (control != STARTUP_NONE && !sys_port_bind(port.handle, task, DONE, ABI_TASK_SIGNAL_TERMINATED)) {
+            while (!sys_port_wait(port.handle, 0, 0)) {
+                if (field<uint64_t>(0) == DONE) { return true; }
+                if (interrupted()) {
+                    (void)sys_task_kill(task);
+                    break;
+                }
+            }
+        }
+        // Kill is asynchronous. A detached launch or an unavailable port also
+        // uses the direct wait before the shell can resume consuming input.
+        return !sys_is_error(sys_object_wait(task, ABI_TASK_SIGNAL_TERMINATED, 0));
+    }
+
+    ~Foreground() {
+        if (control != STARTUP_NONE) { (void)notify(0); }
+    }
+};
+
+Result wait_foreground(uint64_t task, Foreground& foreground) {
     constexpr uint64_t rights = ABI_RIGHT_READ | ABI_RIGHT_WRITE | ABI_RIGHT_WAIT;
     if ((sys_obj_info(task) >> 32) != rights) { return error("shell: invalid task handle\n"); }
     SysTaskResult result{};
-    if (sys_is_error(sys_object_wait(task, ABI_TASK_SIGNAL_TERMINATED, 0)) || sys_task_result(task, &result)) {
-        return error("shell: cannot observe program\n");
-    }
+    if (!foreground.wait(task) || sys_task_result(task, &result)) { return error("shell: cannot observe program\n"); }
     if (result.cause == ABI_TASK_EXIT_KILLED) { return error("shell: program stopped\n"); }
     if (result.cause != ABI_TASK_EXIT_EXITED) { return error("shell: program faulted\n"); }
     if (!result.status) { return Result::OK; }
@@ -252,7 +305,7 @@ Result wait_foreground(uint64_t task) {
     return error(number + pos);
 }
 
-Result external(const Session& session, const char* command, char* line) {
+Result external(Session& session, const char* command, char* line) {
     bool explicit_path = false;
     for (auto* p = command; *p; ++p) {
         if (*p == '/') { explicit_path = true; }
@@ -284,6 +337,8 @@ Result external(const Session& session, const char* command, char* line) {
     if (!streams::share(packet)) { return error("shell: cannot share streams\n"); }
     Endpoint client{sys_registry_acquire(session.view, "run")};
     if (sys_is_error(client.handle)) { return error("shell: executor unavailable\n"); }
+    Foreground foreground;
+    if (!foreground.begin(session)) { return error("shell: terminal unavailable\n"); }
     const abi_message_header header{executor::RUN, 0, 1};
     const auto& r = packet.record;
     sys_copy_out(0, &header, HEADER);
@@ -307,7 +362,7 @@ Result external(const Session& session, const char* command, char* line) {
     }
     if (reply.status) { return launch_error(static_cast<executor::Status>(reply.status)); }
     Endpoint task{field<uint64_t>(HANDLES)};
-    return wait_foreground(task.handle);
+    return wait_foreground(task.handle, foreground);
 }
 
 Result execute(Session& session, char* line) {
@@ -450,7 +505,10 @@ int shell_main(const startup* packet) {
     Session session{startup_handle(packet, packet->record.directory), startup_handle(packet, packet->record.view), {}};
     const auto* cwd = packet->record.text + packet->record.cwd.offset;
     if (!same(cwd, "/")) { return 1; }
-    if (streams::interactive()) { return prompt(session) ? 0 : 1; }
+    if (streams::interactive()) {
+        session.control = startup_named(packet, streams::TERMINAL_CONTROL);
+        return prompt(session) ? 0 : 1;
+    }
     const auto* path = startup_argument(packet, 0);
     Endpoint script;
     if (!path || path[0] != '/' || !path[1] || open_node(session.root, path + 1, READ_BYTES, script) != Result::OK) {

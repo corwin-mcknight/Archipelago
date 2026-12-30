@@ -11,6 +11,7 @@
 #include <startup.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <streams.h>
 #include <sys.h>
 
 #include "bootstrap.h"
@@ -234,7 +235,28 @@ uint64_t load_via_service(uint64_t vmo, uint64_t size, const char* name, size_t 
 
 struct Terminal {
     uint64_t handles[3]{};
-    size_t count = 0;
+    uint64_t control = STARTUP_NONE;
+    size_t count     = 0;
+
+    bool receive_control() {
+        constexpr auto parent = ABI_BOOTSTRAP_HANDLE;
+        auto ready            = sys_object_wait(parent, ABI_CHANNEL_SIGNAL_READABLE | ABI_CHANNEL_SIGNAL_PEER_CLOSED,
+                                                fileservice::STARTUP_TIMEOUT_NS);
+        if (sys_is_error(ready) || !(ready & ABI_CHANNEL_SIGNAL_READABLE)) { return false; }
+        auto got = sys_channel_recv(parent, MSG_AT, sizeof(abi_message_header), ARRIVE_AT, 1);
+        if (sys_is_error(got)) { return false; }
+        if (got != ((uint64_t{1} << 32) | sizeof(abi_message_header))) {
+            sys_close_arrived(got, ARRIVE_AT);
+            return false;
+        }
+        abi_message_header header;
+        sys_copy_in(&header, MSG_AT, sizeof(header));
+        sys_copy_in(&control, ARRIVE_AT, sizeof(control));
+        const auto info = sys_obj_info(control);
+        return header.opcode == ABI_COORD_OP_TERMINAL && !header.status && !header.txid &&
+               static_cast<uint32_t>(info) == ABI_TYPE_SOCKET &&
+               (info >> 32) == (ABI_RIGHT_READ | ABI_RIGHT_WRITE | ABI_RIGHT_WAIT);
+    }
 
     bool attach(startup& packet) {
         uint16_t* slots[] = {&packet.record.input, &packet.record.output, &packet.record.diagnostic};
@@ -242,10 +264,13 @@ struct Terminal {
             if (!startup_attach(&packet, slots[i], handles[i])) { return false; }
             handles[i] = STARTUP_NONE;
         }
+        if (count && !startup_endow(&packet, streams::TERMINAL_CONTROL, control)) { return false; }
+        control = STARTUP_NONE;
         return true;
     }
 
     ~Terminal() {
+        if (control != STARTUP_NONE) { (void)sys_handle_close(control); }
         for (size_t i = 0; i < count; ++i) {
             if (handles[i] != STARTUP_NONE) { (void)sys_handle_close(handles[i]); }
         }
@@ -822,7 +847,7 @@ bool receive_initrd(Terminal& terminal) {
         sys_copy_in(terminal.handles, ARRIVE_AT + sizeof(vmo), sizeof(terminal.handles));
     }
     if (header.opcode != ABI_COORD_OP_INITRD || header.status != 0 || header.txid != 0 || payload.size_bytes == 0 ||
-        payload.size_bytes > initrd::MAX_ARCHIVE_BYTES) {
+        payload.size_bytes > initrd::MAX_ARCHIVE_BYTES || (terminal.count && !terminal.receive_control())) {
         (void)sys_handle_close(vmo);
         return false;
     }

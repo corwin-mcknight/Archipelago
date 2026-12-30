@@ -177,6 +177,33 @@ ktl::result<kernel::obj::HandleId> start_user_thread(ktl::ref<Task> task, uintpt
     return ktl::result<HandleId>::ok(handle.unwrap());
 }
 
+void ConsoleStreams::refresh_foreground() {
+    // Each direction has one writer and carries whole words, including across a ring wrap.
+    static_assert(obj::Socket::BUFFER_BYTES % sizeof(foreground) == 0);
+    while (control) {
+        uint64_t generation;
+        auto read = control->read(&generation, sizeof(generation));
+        if (read.is_err() && read.unwrap_err() == ktl::errc::would_block) { return; }
+        if (read.is_err() || read.unwrap() != sizeof(generation)) {
+            control.reset();
+            foreground = 0;
+            return;
+        }
+        foreground = generation;
+    }
+}
+
+bool ConsoleStreams::route_input(char c) {
+    if (c == 3) {
+        refresh_foreground();
+        if (foreground) {
+            auto sent = control->write(&foreground, sizeof(foreground));
+            return sent.is_ok() && sent.unwrap() == sizeof(foreground);
+        }
+    }
+    return input && input->write(&c, 1).is_ok();
+}
+
 ktl::result<void> endow_initrd(const ktl::ref<Task>& task, ConsoleStreams* console) {
     using namespace kernel::obj;
     const auto* module    = kernel::boot::find_module("initrd");
@@ -202,16 +229,26 @@ ktl::result<void> endow_initrd(const ktl::ref<Task>& task, ConsoleStreams* conso
     if (!escrow_into(mail, image, RIGHT_READ)) { return ktl::err(ktl::errc::oom); }
 
     ConsoleStreams local;
+    MessageBuffer terminal;
     if (console) {
-        auto attach = [&](ktl::ref<Socket>& end, Rights access) {
+        // INITRD already occupies all four handle slots. Prepare both messages before sending.
+        auto frame = MessageBuffer::create(sizeof(abi_message_header));
+        if (frame.is_err()) { return ktl::err(frame.unwrap_err()); }
+        terminal = frame.unwrap();
+        const abi_message_header control{::abi::message::COORD_OP_TERMINAL, 0, 0};
+        __builtin_memcpy(terminal.data(), &control, sizeof(control));
+
+        auto attach = [](MessageBuffer& message, ktl::ref<Socket>& end, Rights access) {
             auto created_pair = Socket::create();
             if (created_pair.is_err()) { return false; }
             auto pair = created_pair.unwrap();
             end       = ktl::move(pair.first);
-            return escrow_into(mail, ktl::move(pair.second), access | RIGHT_WAIT | RIGHT_DUPLICATE);
+            return escrow_into(message, ktl::move(pair.second), access | RIGHT_WAIT);
         };
-        if (!attach(local.input, RIGHT_READ) || !attach(local.output, RIGHT_WRITE) ||
-            !attach(local.error, RIGHT_WRITE)) {
+        if (!attach(mail, local.input, RIGHT_READ | RIGHT_DUPLICATE) ||
+            !attach(mail, local.output, RIGHT_WRITE | RIGHT_DUPLICATE) ||
+            !attach(mail, local.error, RIGHT_WRITE | RIGHT_DUPLICATE) ||
+            !attach(terminal, local.control, RIGHT_READ | RIGHT_WRITE)) {
             return ktl::err(ktl::errc::oom);
         }
     }
@@ -220,8 +257,11 @@ ktl::result<void> endow_initrd(const ktl::ref<Task>& task, ConsoleStreams* conso
     auto mailbox = task->mailbox();
     if (!mailbox) { return ktl::err(ktl::errc::peer_closed); }
     auto sent = mailbox->write(ktl::move(mail));
-    if (sent.is_ok() && console) { *console = ktl::move(local); }
-    return sent;
+    if (sent.is_err()) { return ktl::err(sent.unwrap_err()); }
+    if (!console) { return ktl::result<void>::ok(); }
+    auto delivered = mailbox->write(ktl::move(terminal));
+    if (delivered.is_ok()) { *console = ktl::move(local); }
+    return delivered;
 }
 
 ktl::result<void> task_kill(const ktl::ref<Task>& task) {

@@ -19,6 +19,7 @@ int stream_read_char(void);
 }
 
 namespace streams {
+inline constexpr char TERMINAL_CONTROL[] = "terminal.interrupt";
 constexpr uint64_t NONE     = STARTUP_NONE;
 inline uint64_t& input      = stream_input;
 inline uint64_t& output     = stream_output;

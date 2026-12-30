@@ -34,6 +34,11 @@ struct ConsoleStreams {
     ktl::ref<obj::Socket> input;
     ktl::ref<obj::Socket> output;
     ktl::ref<obj::Socket> error;
+    ktl::ref<obj::Socket> control;
+    uint64_t foreground = 0;
+
+    void refresh_foreground();
+    bool route_input(char c);
 };
 
 // Boot-only, one-shot launch of the fixed-layout non-ELF "init" module, endowed with the opaque
@@ -43,8 +48,8 @@ ktl::result<ktl::ref<Task>> launch_coordinator(ConsoleStreams* console = nullptr
 
 // Mail one INITRD message (<abi/message.h>) with a read-only wired VMO and exact byte size.
 // Only the module tagged "initrd" is delivered; the kernel never interprets the archive.
-// With a console, append narrowed stdin, stdout and stderr sockets and return
-// their opposite ends to the caller only once the whole message is queued.
+// With a console, append narrowed stdin, stdout and stderr sockets and follow with a
+// TERMINAL control socket. Return the relay ends only once both messages are queued.
 ktl::result<void> endow_initrd(const ktl::ref<Task>& task, ConsoleStreams* console = nullptr);
 // Kill every thread of `task`: mark each, wake the blocked ones, and let each exit at its next
 // kernel boundary. Asynchronous -- returns once every thread is marked and unblocked, not once the

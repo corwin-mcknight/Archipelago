@@ -173,7 +173,9 @@ For **task exit**, run `make test ARCH=x86_64 TEST="user_task_worker_exit user_t
 
 Run **`make test ARCH=x86_64 TEST=userspace_shell_interactive`** or use `ARCH=riscv64`. This test drives the shell over sockets, checks the fresh root listing, error recovery, editing and file contents, and closes input with commands still queued. To try the terminal relay yourself, follow [Using the userspace shell](../../BUILDING.md#using-the-userspace-shell).
 
-**`userspace_shell_native_startup`** keeps the input socket open until the interactive shell produces output. It checks the live shell’s read-only RegistryView, single directory channel and three directional sockets after both startup frames arrive. Closing input must let the shell exit.
+**`userspace_shell_native_startup`** keeps the input socket open until the interactive shell produces output. It checks the live shell’s read-only RegistryView, single directory channel, three directional stream sockets and separate control socket after both startup frames arrive. Closing input must let the shell exit.
+
+**`boot_terminal_endowment`** checks the two attended boot messages and routes an interrupt with a full input socket. **`userspace_shell_interrupt`** drives the relay’s byte router, cancels a partial line, stops a CPU-bound foreground task, checks an unrelated service and exercises queued commands, stale notifications, input sharing and EOF. **`userspace_shell_interrupt_exit_race`** sends Ctrl-C as a program returns and checks the next command on every iteration.
 
 **`userspace_shell_directory`** checks directory changes in the archive and RAM, recovery from a failed change, relative reads and writes, and the working directory reported by `pwd` through each form of command lookup.
 
