@@ -9,4 +9,4 @@ pkg_install:
 	mkdir -p $(D)/usr/lib $(D)/usr/include
 	cp $(OBJ_DIR)/libcrt.a $(D)/usr/lib/libcrt.a
 	cp $(addprefix $(LIVE_SOURCES)/,user.ld user.mk arch.mk) $(D)/usr/lib/
-	cp $(addprefix $(LIVE_SOURCES)/include/,sys.h snapshot.h streams.h) $(D)/usr/include/
+	cp $(addprefix $(LIVE_SOURCES)/include/,sys.h snapshot.h streams.h startup.h) $(D)/usr/include/

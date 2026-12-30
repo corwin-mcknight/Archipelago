@@ -2,6 +2,7 @@
 
 #include <abi/message.h>
 #include <abi/syscall.h>
+#include <startup.h>
 #include <sys.h>
 
 // Opt-in startup for programs that receive a STDIO message after their self handles.
@@ -9,6 +10,12 @@
 namespace streams {
 constexpr uint64_t NONE = UINT64_MAX;
 inline uint64_t input = NONE, output = NONE, diagnostic = NONE;
+
+inline void use(const startup* packet) {
+    input      = startup_handle(packet, packet->record.input);
+    output     = startup_handle(packet, packet->record.output);
+    diagnostic = startup_handle(packet, packet->record.diagnostic);
+}
 
 inline bool bootstrap() {
     constexpr size_t at   = sizeof(abi_message_header);
