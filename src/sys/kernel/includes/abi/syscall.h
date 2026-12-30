@@ -275,6 +275,10 @@ typedef struct abi_registry_request {
 #define ABI_REGISTRY_ACQUIRE 8ull /* READ, returns a handle */
 #define ABI_REGISTRY_NAME_AT 9ull /* READ, writes local name at zero-based index, returns size */
 
+// Entitlements use the bounded records and operations in <abi/entitlement.h>.
+#define ABI_SYS_ENTITLEMENT 32ull    /* operation, arg0, arg1, arg2 */
+#define ABI_SYS_TASK_BUILD_SET 33ull /* factory, entitlement set (TRANSFER); seals this construction's set once */
+
 // Page-aligned ranges; private snapshot of the source VMO, never an executable-format record.
 // prot must be R, RW, or RX. Successfully mapped bytes are independent of subsequent source writes.
 typedef struct abi_task_build_mapping {
@@ -349,6 +353,8 @@ constexpr uint64_t SYS_TASK_BUILD_ABORT        = ABI_SYS_TASK_BUILD_ABORT;
 constexpr uint64_t SYS_THREAD_START            = ABI_SYS_THREAD_START;
 constexpr uint64_t SYS_THREAD_EXIT             = ABI_SYS_THREAD_EXIT;
 constexpr uint64_t SYS_REGISTRY                = ABI_SYS_REGISTRY;
+constexpr uint64_t SYS_ENTITLEMENT             = ABI_SYS_ENTITLEMENT;
+constexpr uint64_t SYS_TASK_BUILD_SET          = ABI_SYS_TASK_BUILD_SET;
 constexpr uint64_t THREAD_SIGNAL_TERMINATED    = ABI_THREAD_SIGNAL_TERMINATED;
 constexpr uint64_t SYS_VMO_CREATE              = ABI_SYS_VMO_CREATE;
 constexpr uint64_t SYS_VMO_MAP                 = ABI_SYS_VMO_MAP;
@@ -406,6 +412,8 @@ constexpr syscall_descriptor SYSCALL_DESCRIPTORS[] = {
     {ABI_SYS_THREAD_START, 3},
     {ABI_SYS_THREAD_EXIT, 0},
     {SYS_REGISTRY, 2},
+    {ABI_SYS_ENTITLEMENT, 4},
+    {ABI_SYS_TASK_BUILD_SET, 2},
 };
 
 consteval bool syscall_descriptors_are_valid() {

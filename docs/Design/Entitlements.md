@@ -1,7 +1,7 @@
 # Entitlements
 
 > [!info] Accepted design
-> Current channels move bytes and handles. The sender context, grants and change notifications described here are planned kernel interfaces. The examples specify authorization behavior without fixing a scope encoding.
+> The [kernel grant interface](../Kernel/Entitlements.md) implements task ceilings, live grants, provenance and change packets. Channel sender attribution is a separate interface. The examples specify authorization behavior without fixing a service’s scope encoding.
 
 A service decides which operations need **an entitlement**, **rights on an object**, or **both**. The [Capability Registry](Capability%20Registry.md) governs discovery. Binding an alias to the file service does not authorize a read. Passing a file handle can intentionally convey access to that file without permission to open arbitrary paths.
 

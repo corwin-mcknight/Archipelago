@@ -23,6 +23,10 @@ constexpr TypeId SOCKET         = ABI_TYPE_SOCKET;
 constexpr TypeId TASK_FACTORY   = 11;
 constexpr TypeId THREAD_FACTORY = 12;
 constexpr TypeId REGISTRY_VIEW  = ABI_TYPE_REGISTRY_VIEW;
+
+constexpr TypeId GRANT_ADMIN     = 16;
+constexpr TypeId GRANT           = 17;
+constexpr TypeId ENTITLEMENT_SET = 18;
 }  // namespace type_ids
 
 constexpr Rights RIGHT_READ      = ABI_RIGHT_READ;

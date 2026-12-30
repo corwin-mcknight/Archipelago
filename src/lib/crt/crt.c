@@ -1,3 +1,4 @@
+#include <abi/entitlement.h>
 #include <abi/syscall.h>
 #include <sys.h>
 
@@ -178,6 +179,9 @@ uint64_t sys_task_build_create(uint64_t factory, uint64_t name_offset, uint64_t 
 uint64_t sys_task_build_map(uint64_t factory, uint64_t vmo, uint64_t descriptor_offset) {
     return syscall3(ABI_SYS_TASK_BUILD_MAP, factory, vmo, descriptor_offset);
 }
+uint64_t sys_task_build_set(uint64_t factory, uint64_t set) {
+    return syscall2(ABI_SYS_TASK_BUILD_SET, factory, set);
+}
 uint64_t sys_task_build_start(uint64_t factory, uint64_t entry, uint64_t stack, uint64_t output_offset) {
     return syscall6(ABI_SYS_TASK_BUILD_START, factory, entry, stack, output_offset, 0, 0);
 }
@@ -190,3 +194,36 @@ void sys_thread_exit(void) {
     (void)syscall1(ABI_SYS_THREAD_EXIT, 0);
     __builtin_unreachable();
 }
+
+static uint64_t entitlement(uint64_t op, uint64_t a, uint64_t b, uint64_t c) {
+    return syscall6(ABI_SYS_ENTITLEMENT, op, a, b, c, 0, 0);
+}
+uint64_t sys_grant_admin_create(uint64_t factory) {
+    return entitlement(ABI_ENTITLEMENT_ADMIN_CREATE, factory, 0, 0);
+}
+uint64_t sys_entitlement_create(uint64_t admin, uint64_t source) {
+    return entitlement(ABI_ENTITLEMENT_CREATE, admin, source, 0);
+}
+uint64_t sys_entitlement_declare(uint64_t set, uint64_t rule_offset, uint64_t activate) {
+    return entitlement(ABI_ENTITLEMENT_DECLARE, set, rule_offset, activate);
+}
+uint64_t sys_entitlement_get(uint64_t set_or_grant, uint64_t index, uint64_t info_offset) {
+    return entitlement(ABI_ENTITLEMENT_GET, set_or_grant, index, info_offset);
+}
+uint64_t sys_entitlement_self(void) { return entitlement(ABI_ENTITLEMENT_SELF, 0, 0, 0); }
+uint64_t sys_entitlement_add(uint64_t set, uint64_t grant) {
+    return entitlement(ABI_ENTITLEMENT_ADD, set, grant, 0);
+}
+uint64_t sys_entitlement_remove(uint64_t set, uint64_t grant_id) {
+    return entitlement(ABI_ENTITLEMENT_REMOVE, set, grant_id, 0);
+}
+uint64_t sys_entitlement_watch(uint64_t set, uint64_t port, uint64_t key) {
+    return entitlement(ABI_ENTITLEMENT_WATCH, set, port, key);
+}
+uint64_t sys_grant_create(uint64_t admin, uint64_t rule_offset) {
+    return entitlement(ABI_GRANT_CREATE, admin, rule_offset, 0);
+}
+uint64_t sys_grant_derive(uint64_t grant, uint64_t rule_offset) {
+    return entitlement(ABI_GRANT_DERIVE, grant, rule_offset, 0);
+}
+uint64_t sys_grant_revoke(uint64_t grant) { return entitlement(ABI_GRANT_REVOKE, grant, 0, 0); }

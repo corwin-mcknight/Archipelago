@@ -134,9 +134,24 @@ __attribute__((noreturn)) void sys_thread_exit(void);
 // these operations: the caller provides private mapping snapshots and the initial register values.
 uint64_t sys_task_build_create(uint64_t factory, uint64_t name_offset, uint64_t name_size);
 uint64_t sys_task_build_map(uint64_t factory, uint64_t vmo, uint64_t descriptor_offset);
+uint64_t sys_task_build_set(uint64_t factory, uint64_t set);
 uint64_t sys_task_build_start(uint64_t factory, uint64_t entry, uint64_t stack, uint64_t output_offset);
 uint64_t sys_task_build_abort(uint64_t factory);
 uint64_t sys_port_wait(uint64_t port, uint64_t offset, uint64_t timeout_ns);
+
+// Grant administration and inspection. See <abi/entitlement.h> for the records.
+// A READ-only admin may derive ordinary sets from a sender. WRITE permits independent profiles.
+uint64_t sys_grant_admin_create(uint64_t factory);
+uint64_t sys_entitlement_create(uint64_t admin, uint64_t source);
+uint64_t sys_entitlement_declare(uint64_t set, uint64_t rule_offset, uint64_t activate);
+uint64_t sys_entitlement_get(uint64_t set_or_grant, uint64_t index, uint64_t info_offset);
+uint64_t sys_entitlement_self(void);
+uint64_t sys_entitlement_add(uint64_t set, uint64_t grant);
+uint64_t sys_entitlement_remove(uint64_t set, uint64_t grant_id);
+uint64_t sys_entitlement_watch(uint64_t set, uint64_t port, uint64_t key);
+uint64_t sys_grant_create(uint64_t admin, uint64_t rule_offset);
+uint64_t sys_grant_derive(uint64_t grant, uint64_t rule_offset);
+uint64_t sys_grant_revoke(uint64_t grant);
 
 // Sockets: a byte-stream pair with no message boundaries. create writes the two endpoint handles
 // at `offset`; write appends up to `length` bytes from the IPC buffer and returns how many the

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kernel/obj/channel.h>
+#include <kernel/obj/entitlement.h>
 #include <kernel/obj/handle_table.h>
 #include <kernel/obj/object.h>
 #include <kernel/obj/type_registry.h>
@@ -24,7 +25,12 @@ class Task : public kernel::obj::Object {
     DECLARE_OBJECT_TYPE(Task, kernel::obj::type_ids::TASK)
     static constexpr uint32_t SIGNAL_TERMINATED = 1u << 0;
 
-    Task() : Object(TYPE_ID) {}
+    explicit Task(ktl::ref<obj::EntitlementSet> set = {})
+        : Object(TYPE_ID), m_entitlements(set ? ktl::move(set) : ktl::make_ref<obj::EntitlementSet>(true)) {}
+
+    const ktl::ref<obj::EntitlementSet>& entitlements() const { return m_entitlements; }
+    void set_boot_factory(obj::ObjectId id) { m_boot_factory = id; }
+    bool owns_boot_factory(obj::ObjectId id) const { return m_boot_factory != 0 && m_boot_factory == id; }
 
     void set_owned_name(const char* name) {
         size_t i = 0;
@@ -101,6 +107,8 @@ class Task : public kernel::obj::Object {
 
     char m_owned_name[64] = {};
     kernel::obj::HandleTable m_handles;
+    const ktl::ref<obj::EntitlementSet> m_entitlements;
+    obj::ObjectId m_boot_factory = 0;
     ktl::vector<ktl::ref<Thread>> m_threads;
     kernel::synchronization::mutex m_lock;
     kernel::mm::vm_aspace* m_aspace      = nullptr;

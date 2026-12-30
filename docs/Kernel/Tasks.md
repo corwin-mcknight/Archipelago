@@ -9,6 +9,8 @@ The kernel starts an already prepared address space: it wires the bootstrap chan
 ## Constructing a task
 A TaskFactory capability authorizes a loading thread to create one dormant address-space container. MAP copies page-aligned source VMO ranges into private backing with R, RW, or RX permissions. Neither the loader nor a sibling task can retain a writable alias to executable backing. START checks entry and stack mappings, consumes the container, and returns task and parent-bootstrap handles. ABORT discards the container.
 
+**SET** optionally binds a [sealed entitlement set](Entitlements.md) to the dormant construction. This requires WRITE on the factory and TRANSFER on the set. The kernel installs it before the first user instruction. A child started without SET has an immutable empty ceiling.
+
 The container belongs to the calling thread; other threads cannot access it. The reaper releases unfinished construction before removing a dead thread from its task, even if a handle retains the Thread object. Successful start makes the child independent of the loading thread. See [planned region delegation](../Design/Task%20Model.md#planned-extensions).
 
 ## Loading an executable

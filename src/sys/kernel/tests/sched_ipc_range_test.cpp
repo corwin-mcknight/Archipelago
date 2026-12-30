@@ -1,8 +1,8 @@
+#include <kernel/testing/ipc_buffer.h>
 #include <kernel/testing/test_objects.h>
 #include <kernel/testing/testing.h>
 
 #include "../syscalls/internal.h"
-#include "ipc_buffer_fixture.h"
 
 KTEST_MODULE("sched/ipc_range");
 

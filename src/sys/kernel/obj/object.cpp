@@ -1,4 +1,5 @@
 #include <kernel/obj/channel.h>
+#include <kernel/obj/entitlement.h>
 #include <kernel/obj/event.h>
 #include <kernel/obj/object.h>
 #include <kernel/obj/port.h>
@@ -24,6 +25,9 @@ void obj_init() {
     kernel::sched::Task::register_type(g_type_registry).expect("obj_init: Task type registration failed");
     kernel::sched::TaskFactory::register_type(g_type_registry).expect("obj_init: TaskFactory registration failed");
     kernel::sched::ThreadFactory::register_type(g_type_registry).expect("obj_init: ThreadFactory registration failed");
+    GrantAdmin::register_type(g_type_registry).expect("obj_init: GrantAdmin registration failed");
+    Grant::register_type(g_type_registry).expect("obj_init: Grant registration failed");
+    EntitlementSet::register_type(g_type_registry).expect("obj_init: EntitlementSet registration failed");
     kernel::sched::kernel_task();  // task zero exists before anything can need a handle
 }
 

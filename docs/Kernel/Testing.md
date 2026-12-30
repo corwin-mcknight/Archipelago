@@ -109,6 +109,10 @@ that `maybe<T&>` rvalue bindings diagnose the deleted constructor. Both hosted C
 
 The same script calls the PMM's `free()` with synthetic frame descriptors and checks the panic message for each rejected release. The fixture leaves the direct map uninitialized so an attempt to access the frame produces a distinct failure.
 
+### Hosted concurrency
+
+`make host-tsan` runs real pthreads under ThreadSanitizer. The grant harness races installation and ordinary inheritance against revocation, then checks that no revoked branch remains usable. Its host mutex adapter uses acquire and release with a scheduling yield on contention. The freestanding entitlement tests exercise the kernel mutex, scheduler, port wakeup and teardown in each guest.
+
 ## How It Works
 When `CONFIG_KERNEL_TESTING` is enabled (the default), the [[Shell|kernel shell]] provides the `test` command group.
 The shell boots into interactive mode; the host harness sends `harness enable` to switch to protocol mode, then drives tests programmatically.

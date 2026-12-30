@@ -132,7 +132,7 @@ test/kernel-fuzz:
   live_source_path: "."
 
 test/kernel-tsan:
-  description: "Host TSan lane (real-thread stress over ktl::atomic)"
+  description: "Host TSan lane for atomics, the log ring and grant revocation"
   is_build_tool: true
   supports_live_sources: true
   live_source_path: "sys/kernel"
