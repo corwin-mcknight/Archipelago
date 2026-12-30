@@ -106,7 +106,7 @@ Plume reads package definitions from `repo/packages.yml`. Each package has a Mak
 
 After all stages succeed, the staging directories are composed into the target's sysroot at `build/<arch>/sysroot/` -- the sysroot is rebuilt as the union of the staging trees whenever any package changes, never patched in place. The ISO is then assembled from the sysroot.
 
-Userspace packages install runtime content under `usr/share/initrd/` in the sysroot. Image assembly packs it into a deterministic uncompressed ustar archive at `boot/initrd.tar`; Limine loads only `boot/init.bin` and that archive as userspace modules. Bootstrap servers live at `bootstrap/<service>.elf` inside the archive; ordinary executables and data can use other directories. Both ISO and SD images contain the boot artifacts, while headers, libraries, and the loose runtime tree remain in the host sysroot. See `docs/Plume.md` and `docs/Design/Initrd.md` for the packaging and naming contract.
+Userspace packages install runtime content under `usr/share/initrd/` in the sysroot. Image assembly packs it into a deterministic uncompressed ustar archive at `boot/initrd.tar`; Limine loads only `boot/init.bin` and that archive as userspace modules. Startup phases come from [bootstrap.conf](src/sys/init/bootstrap.conf), installed as `etc/bootstrap.conf`. Each phase names servers under `bootstrap/<service>.elf`. See [configured bootstrap](docs/Design/Service%20Coordination.md#configured-bootstrap) for ordering and readiness requirements. Both ISO and SD images contain the boot artifacts, while headers, libraries, and the loose runtime tree remain in the host sysroot. See `docs/Plume.md` and `docs/Design/Initrd.md` for the packaging and naming contract.
 
 ### Packages
 

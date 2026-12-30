@@ -141,6 +141,9 @@ extern "C" int main() {
 
     uint64_t factory;
     sys_copy_in(&factory, HANDLES_AT, sizeof(factory));
+    const abi_message_header ready{ABI_COORD_OP_READY, 0, 0};
+    sys_copy_out(0, &ready, sizeof(ready));
+    if (sys_is_error(sys_channel_send(ABI_BOOTSTRAP_HANDLE, 0, sizeof(ready), 0, 0))) { return 2; }
 
     for (;;) {
         uint64_t received = receive();

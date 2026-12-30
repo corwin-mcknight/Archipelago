@@ -58,7 +58,8 @@ $(OBJ_DIR)/loader: $(SYSROOT)/value
 	mkdir -p $(OBJ_DIR)
 	cp $< $@
 pkg_install:
-	mkdir -p $(D)/boot $(D)/usr/share/initrd/bootstrap
+	mkdir -p $(D)/boot $(D)/usr/share/initrd/bootstrap $(D)/usr/share/initrd/etc
+	echo "phase elf_loader" > $(D)/usr/share/initrd/etc/bootstrap.conf
 	echo init > $(D)/boot/init.bin
 	cp $(OBJ_DIR)/loader $(D)/usr/share/initrd/bootstrap/elf_loader.elf
 	echo old > $(D)/usr/share/initrd/old

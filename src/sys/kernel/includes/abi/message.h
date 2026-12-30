@@ -73,6 +73,8 @@ static_assert(offsetof(abi_message_header, txid) == 8, "txid is the envelope's s
 #define ABI_COORD_OP_INITRD 5u
 #define ABI_COORD_OP_LAUNCH 6u
 #define ABI_COORD_OP_STDIO 7u
+// Unsolicited, header only, no handles. Origin is the configured member's private mailbox.
+#define ABI_COORD_OP_READY 8u
 
 // The bound on coordinator names, shared so every program sizes its buffers from one place.
 #define ABI_COORD_NAME_MAX 31u

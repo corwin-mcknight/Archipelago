@@ -9,6 +9,8 @@
 #include <stdint.h>
 #include <sys.h>
 
+#include "bootstrap.h"
+
 // The coordinator: the one task the kernel launches, and both process manager and service broker
 // for everything else (docs/Design/Service Coordination.md). The kernel mails it one opaque
 // initrd; it finds the bootstrap executables, becomes every child's parent, and
@@ -32,7 +34,7 @@ constexpr size_t MSG_CAP           = 2048;
 
 constexpr uint64_t KEY_SELF        = 1;
 constexpr uint64_t KEY_CHILD_BASE  = 0x100;
-constexpr size_t MAX_BOOTSTRAP     = 8;
+constexpr size_t MAX_BOOTSTRAP     = bootstrap::MAX_SERVICES;
 constexpr size_t MAX_CHILDREN      = MAX_BOOTSTRAP + 1;  // Room for the shell after provider registration.
 constexpr size_t MAX_REGISTRATIONS = 8;
 constexpr size_t MAX_PENDING       = 8;
@@ -183,7 +185,12 @@ uint64_t load_via_service(uint64_t vmo, uint64_t size, const char* name, size_t 
     // send may refuse before taking ownership. Closing the old generation is safe either way.
     (void)sys_handle_close(vmo);
     if (sys_is_error(sent)) { return sent; }
-    uint64_t reply = elf::receive(g_loader_mailbox, 0, sizeof(abi_message_header), SPAWN_AT, 2);
+    uint64_t signals = sys_object_wait(g_loader_mailbox, ABI_CHANNEL_SIGNAL_READABLE | ABI_CHANNEL_SIGNAL_PEER_CLOSED,
+                                       fileservice::STARTUP_TIMEOUT_NS);
+    if (sys_is_error(signals) || !(signals & ABI_CHANNEL_SIGNAL_READABLE)) {
+        return static_cast<uint64_t>(ABI_ERR_TIMED_OUT);
+    }
+    uint64_t reply = sys_channel_recv(g_loader_mailbox, 0, sizeof(abi_message_header), SPAWN_AT, 2);
     if (sys_is_error(reply)) { return reply; }
     abi_message_header response;
     sys_copy_in(&response, 0, sizeof(response));
@@ -215,7 +222,8 @@ struct Terminal {
 
 // Start an ordinary image through the loader. Both initrd bootstrap and explicit IMAGE mail use
 // this path. It consumes the VMO on success and failure.
-bool spawn_image(uint64_t vmo, uint64_t image_size, const char* name, size_t name_len, Terminal* terminal = nullptr) {
+bool spawn_image(uint64_t vmo, uint64_t image_size, const char* name, size_t name_len, Terminal* terminal = nullptr,
+                 size_t* child_slot_out = nullptr) {
     if (name_len == 0 || name_len > NAME_CAP) {
         // Refused rather than truncated: a child spawned under a shortened identity would then
         // have its own full-name REGISTER refused, and two long module names could collide.
@@ -273,6 +281,7 @@ bool spawn_image(uint64_t vmo, uint64_t image_size, const char* name, size_t nam
         g_children[slot].used = false;
         return false;
     }
+    if (child_slot_out) { *child_slot_out = slot; }
     log_name("coord: spawned ", name, name_len);
     return true;
 }
@@ -309,6 +318,7 @@ void stop_bootstrap() {
     for (size_t i = 0; i < MAX_CHILDREN; ++i) {
         if (!g_children[i].used) { continue; }
         (void)sys_task_kill(g_children[i].task);
+        (void)sys_object_wait(g_children[i].task, ABI_TASK_SIGNAL_TERMINATED, fileservice::STARTUP_TIMEOUT_NS);
         (void)sys_port_unbind(g_port, KEY_CHILD_BASE + i);
         (void)sys_handle_close(g_children[i].task);
         (void)sys_handle_close(g_children[i].mailbox);
@@ -316,25 +326,53 @@ void stop_bootstrap() {
     }
     if (g_loader_task != UINT64_MAX) {
         (void)sys_task_kill(g_loader_task);
+        (void)sys_object_wait(g_loader_task, ABI_TASK_SIGNAL_TERMINATED, fileservice::STARTUP_TIMEOUT_NS);
         (void)sys_handle_close(g_loader_task);
         (void)sys_handle_close(g_loader_mailbox);
         g_loader_task = g_loader_mailbox = UINT64_MAX;
     }
 }
 
-bool bootstrap_archive(const void* bytes, size_t size, bool interactive) {
+struct Image {
+    const uint8_t* data;
+    size_t size;
+    char name[NAME_CAP + 1];
+};
+struct Boot {
+    bootstrap::Configuration config;
+    Image installed[MAX_BOOTSTRAP + 1];
+    size_t count;
+    const Image* selected[MAX_BOOTSTRAP + 1];
+    size_t slots[MAX_BOOTSTRAP + 1];
+    uint64_t roots[2];
+};
+Boot boot;
+constexpr const char* PROVIDERS[] = {"ramfs", "initrd_fs"};
+
+void log_number(size_t& at, size_t n) {
+    if (n >= 10) { log_number(at, n / 10); }
+    sys_ipc_base()[at++] = static_cast<char>('0' + n % 10);
+}
+
+bool failure(const bootstrap::Member& member, const char* cause) {
+    size_t at = sys_stage(0, "coord: phase ");
+    log_number(at, member.phase);
+    at += sys_stage(at, " ");
+    at += sys_stage(at, member.name);
+    at += sys_stage(at, ": ");
+    at += sys_stage(at, cause);
+    at += sys_stage(at, "\n");
+    sys_write(0, at);
+    return false;
+}
+
+// Validate the entire archive and the selected set before starting any service.
+// The sorted order of archive members never determines the order of execution.
+bool read_configuration(const void* bytes, size_t size) {
     initrd::Reader reader(bytes, size);
-    struct BootstrapImage {
-        const uint8_t* data;
-        size_t size;
-        size_t name_size;
-        char name[NAME_CAP + 1];
-    };
-    BootstrapImage images[MAX_BOOTSTRAP + 1]{};
-    size_t count  = 0;
-    size_t loader = MAX_BOOTSTRAP + 1;
     initrd::Entry entry;
-    // Finish validating and collecting the archive before starting any service.
+    const char* config = nullptr;
+    size_t length      = 0;
     for (;;) {
         auto next = reader.next(entry);
         if (next == initrd::Result::END) { break; }
@@ -342,65 +380,52 @@ bool bootstrap_archive(const void* bytes, size_t size, bool interactive) {
             sys_print("coord: INVALID INITRD\n");
             return false;
         }
-        // A regular file cannot occupy the root of the reserved bootstrap directory.
-        if (!entry.directory && name_equal(entry.path, sizeof("bootstrap"), "bootstrap", sizeof("bootstrap"))) {
+        if (!entry.directory && bootstrap::equal(entry.path, "etc/bootstrap.conf")) {
+            config = reinterpret_cast<const char*>(entry.data);
+            length = entry.size;
+        }
+        if (!entry.directory && bootstrap::equal(entry.path, "bootstrap")) {
             sys_print("coord: INVALID INITRD BOOTSTRAP ROOT\n");
             return false;
         }
         if (!initrd::is_bootstrap_path(entry)) { continue; }
-        char name[NAME_CAP + 1];
-        if (count == MAX_BOOTSTRAP + 1 || !initrd::bootstrap_name(entry, name)) {
+        if (boot.count == MAX_BOOTSTRAP + 1 || !initrd::bootstrap_name(entry, boot.installed[boot.count].name) ||
+            bootstrap::equal(boot.installed[boot.count].name, "init")) {
             sys_print("coord: INVALID INITRD BOOTSTRAP SET\n");
             return false;
         }
-        size_t name_size = 0;
-        while (name[name_size] != '\0') { ++name_size; }
-        if (name_equal(name, name_size, "init", 4)) {
-            sys_print("coord: RESERVED INITRD BOOTSTRAP NAME\n");
-            return false;
-        }
-        // Validate every executable before starting any of them; malformed late entries must
-        // not leave earlier bootstrap services running in a half-initialized environment.
-        if (elf::parse_image(entry.data, entry.size).is_err()) {
-            log_name("coord: INVALID BOOTSTRAP ELF ", name, name_size);
-            return false;
-        }
-        auto& image     = images[count];
-        image.data      = entry.data;
-        image.size      = entry.size;
-        image.name_size = name_size;
-        for (size_t i = 0; i <= name_size; ++i) { image.name[i] = name[i]; }
-        if (name_equal(name, name_size, "elf_loader", 10)) { loader = count; }
-        ++count;
+        auto& image = boot.installed[boot.count++];
+        image.data  = entry.data;
+        image.size  = entry.size;
     }
-    if (loader == MAX_BOOTSTRAP + 1) {
-        sys_print("coord: INITRD LOADER MISSING\n");
+    if (!boot.config.parse(config, length)) {
+        size_t at = sys_stage(0, "coord: invalid etc/bootstrap.conf line ");
+        log_number(at, boot.config.error_line);
+        at += sys_stage(at, "\n");
+        sys_write(0, at);
         return false;
     }
-    uint64_t loader_image = copy_image(images[loader].data, images[loader].size);
-    if (sys_is_error(loader_image) || !start_loader(loader_image, images[loader].size)) { return false; }
-    for (size_t i = 0; i < count; ++i) {
-        if (i == loader) { continue; }
-        // These fixtures populate RAM and assume exclusive access to a fresh root.
-        if (interactive && (name_equal(images[i].name, images[i].name_size, "selftest", 8) ||
-                            name_equal(images[i].name, images[i].name_size, "writer", 6))) {
-            continue;
+    for (size_t i = 0; i < boot.config.count; ++i) {
+        const auto& member = boot.config.members[i];
+        for (size_t j = 0; j < boot.count; ++j) {
+            if (bootstrap::equal(member.name, boot.installed[j].name)) {
+                boot.selected[i] = &boot.installed[j];
+                break;
+            }
         }
-        uint64_t image = copy_image(images[i].data, images[i].size);
-        if (sys_is_error(image) || !spawn_image(image, images[i].size, images[i].name, images[i].name_size)) {
-            return false;
+        if (!boot.selected[i]) { return failure(member, "missing image"); }
+        const auto& image = *boot.selected[i];
+        if (elf::parse_image(image.data, image.size).is_err()) { return failure(member, "invalid ELF"); }
+        if (bootstrap::equal(member.name, fileservice::NAME)) {
+            for (const auto* provider : PROVIDERS) {
+                auto* dependency = boot.config.find(provider);
+                if (!dependency || !dependency->phase || dependency->phase >= member.phase) {
+                    return failure(member, "file providers must be ready first");
+                }
+            }
         }
     }
     return true;
-}
-
-size_t bootstrap_child(const char* name, size_t name_size) {
-    for (size_t i = 0; i < MAX_CHILDREN; ++i) {
-        const auto& child = g_children[i];
-        if (child.used && name_equal(child.name, child.name_len, name, name_size)) { return i; }
-    }
-    log_name("coord: missing bootstrap child ", name, name_size);
-    return MAX_CHILDREN;
 }
 
 bool send_archive(uint64_t mailbox, uint64_t vmo, uint64_t size) {
@@ -412,31 +437,6 @@ bool send_archive(uint64_t mailbox, uint64_t vmo, uint64_t size) {
     const uint64_t sent = sys_channel_send(mailbox, 0, sizeof(header) + sizeof(payload), HANDLE_AT, 1);
     if (sys_is_error(sent)) {
         (void)sys_handle_close(vmo);
-        return false;
-    }
-    return true;
-}
-
-uint64_t receive_boot_reply(uint64_t mailbox) {
-    const uint64_t signals = sys_object_wait(mailbox, ABI_CHANNEL_SIGNAL_READABLE | ABI_CHANNEL_SIGNAL_PEER_CLOSED,
-                                             fileservice::STARTUP_TIMEOUT_NS);
-    if (sys_is_error(signals) || (signals & ABI_CHANNEL_SIGNAL_PEER_CLOSED)) { return UINT64_MAX; }
-    return sys_channel_recv(mailbox, MSG_AT, MSG_CAP, 0, 0);
-}
-
-bool wait_for_registration(size_t slot) {
-    // Registration on this known child's mailbox is its readiness message.
-    abi_message_header ready{};
-    char name[sizeof(fileservice::NAME) - 1];
-    const uint64_t got = receive_boot_reply(g_children[slot].mailbox);
-    if (got == sizeof(ready) + sizeof(name)) {
-        sys_copy_in(&ready, MSG_AT, sizeof(ready));
-        sys_copy_in(name, MSG_AT + sizeof(ready), sizeof(name));
-    }
-    if (ready.opcode != ABI_COORD_OP_REGISTER || ready.status != 0 || ready.txid == 0 ||
-        !name_equal(name, sizeof(name), fileservice::NAME, sizeof(name)) ||
-        !register_service(slot, ready.txid, name, sizeof(name))) {
-        sys_print("coord: FILE SERVER REGISTRATION FAILED\n");
         return false;
     }
     return true;
@@ -469,45 +469,97 @@ bool endow_provider(size_t slot, uint64_t& retained_root, uint64_t& namespace_ro
     return true;
 }
 
-bool wait_for_provider(size_t slot) {
-    const auto& child = g_children[slot];
-    abi_message_header ready{};
-    if (receive_boot_reply(child.mailbox) == sizeof(ready)) { sys_copy_in(&ready, MSG_AT, sizeof(ready)); }
-    if (ready.opcode != fileservice::PROVIDER_READY || ready.status != 0 || ready.txid != slot + 1) {
-        log_name("coord: provider did not become ready: ", child.name, child.name_len);
-        return false;
+uint64_t mailbox(size_t member) { return member == 0 ? g_loader_mailbox : g_children[boot.slots[member]].mailbox; }
+
+bool start_member(size_t i, uint64_t& archive, size_t size) {
+    const auto& spec  = boot.config.members[i];
+    const auto& image = *boot.selected[i];
+    auto handle       = copy_image(image.data, image.size);
+    if (sys_is_error(handle)) { return false; }
+    if (!i) { return start_loader(handle, image.size); }
+    if (!spawn_image(handle, image.size, spec.name, spec.length, nullptr, &boot.slots[i])) { return false; }
+    const size_t slot  = boot.slots[i];
+    const auto channel = mailbox(i);
+    if (bootstrap::equal(spec.name, "initrd_fs")) {
+        uint64_t moving = archive;
+        archive         = UINT64_MAX;
+        return send_archive(channel, moving, size) && endow_provider(slot, g_initrd_root, boot.roots[1]);
+    }
+    if (bootstrap::equal(spec.name, "ramfs")) { return endow_provider(slot, g_ram_root, boot.roots[0]); }
+    if (bootstrap::equal(spec.name, fileservice::NAME)) {
+        const abi_message_header header{fileservice::NAMESPACE_ROOTS, 0, 1};
+        sys_copy_out(0, &header, sizeof(header));
+        sys_copy_out(HANDLE_AT, boot.roots, sizeof(boot.roots));
+        return !sys_is_error(sys_channel_send(channel, 0, sizeof(header), HANDLE_AT, 2));
     }
     return true;
 }
 
-bool endow_file_server(uint64_t vmo, uint64_t size) {
-    const size_t initrd = bootstrap_child("initrd_fs", sizeof("initrd_fs") - 1);
-    const size_t ram    = bootstrap_child("ramfs", sizeof("ramfs") - 1);
-    const size_t files  = bootstrap_child(fileservice::NAME, sizeof(fileservice::NAME) - 1);
-    if (initrd == MAX_CHILDREN || ram == MAX_CHILDREN || files == MAX_CHILDREN) {
-        (void)sys_handle_close(vmo);
-        return false;
+bool wait_ready(size_t i) {
+    const auto& spec    = boot.config.members[i];
+    const bool provider = bootstrap::equal(spec.name, "ramfs") || bootstrap::equal(spec.name, "initrd_fs");
+    const auto channel  = mailbox(i);
+    bool registered     = false;
+    for (;;) {
+        const auto signal = sys_object_wait(channel, ABI_CHANNEL_SIGNAL_READABLE | ABI_CHANNEL_SIGNAL_PEER_CLOSED,
+                                            fileservice::STARTUP_TIMEOUT_NS);
+        if (static_cast<int64_t>(signal) == ABI_ERR_TIMED_OUT) { return failure(spec, "readiness timeout"); }
+        if (sys_is_error(signal) || (signal & ABI_CHANNEL_SIGNAL_PEER_CLOSED)) {
+            return failure(spec, "exited before READY");
+        }
+        const auto got = sys_channel_recv(channel, MSG_AT, MSG_CAP, 0, 0);
+        abi_message_header header{};
+        if (sys_is_error(got) || got < sizeof(header)) { return failure(spec, "bad readiness message"); }
+        sys_copy_in(&header, MSG_AT, sizeof(header));
+        if (i && !registered && !provider && header.opcode == ABI_COORD_OP_REGISTER && header.txid && !header.status &&
+            got == sizeof(header) + spec.length &&
+            name_equal(sys_ipc_base() + MSG_AT + sizeof(header), spec.length, spec.name, spec.length)) {
+            registered = register_service(boot.slots[i], header.txid, spec.name, spec.length);
+            if (!registered) { return failure(spec, "registration refused"); }
+            continue;
+        }
+        const bool ready = provider ? (header.opcode == fileservice::PROVIDER_READY && header.txid == boot.slots[i] + 1)
+                                    : (header.opcode == ABI_COORD_OP_READY && !header.txid);
+        if (!ready || got != sizeof(header) || header.status ||
+            (!registered && (bootstrap::equal(spec.name, fileservice::NAME) || bootstrap::equal(spec.name, "echo")))) {
+            return failure(spec, "invalid READY");
+        }
+        log_name("coord: ready ", spec.name, spec.length);
+        return true;
     }
-    if (!send_archive(g_children[initrd].mailbox, vmo, size)) {
-        sys_print("coord: initrd_fs archive endowment failed\n");
-        return false;
-    }
+}
 
-    // Bootstrap failure tears down all children and exits init, releasing any handles
-    // still in our table, including partially assembled provider endowments.
-    uint64_t roots[2];
-    if (!endow_provider(initrd, g_initrd_root, roots[1]) || !endow_provider(ram, g_ram_root, roots[0])) {
-        return false;
+bool bootstrap_archive(const void* bytes, size_t size, uint64_t& archive, bool interactive) {
+    if (!read_configuration(bytes, size)) { return false; }
+    size_t pos = 0;
+    for (size_t phase = 1; phase <= boot.config.phases; ++phase) {
+        const size_t begin = pos;
+        // Start and endow every peer in the phase before waiting on any one of them.
+        while (pos < boot.config.count && boot.config.members[pos].phase == phase) {
+            if (!start_member(pos, archive, size)) {
+                return failure(boot.config.members[pos], "start or handoff failed");
+            }
+            ++pos;
+        }
+        for (size_t i = begin; i < pos; ++i) {
+            if (!wait_ready(i)) { return false; }
+        }
+        for (size_t i = 0; i < pos; ++i) {
+            auto signals = sys_object_wait(mailbox(i), 0, 0);
+            auto task    = i ? g_children[boot.slots[i]].task : g_loader_task;
+            auto state   = sys_object_wait(task, 0, 0);
+            if (sys_is_error(signals) || (signals & ABI_CHANNEL_SIGNAL_PEER_CLOSED) || sys_is_error(state) ||
+                (state & ABI_TASK_SIGNAL_TERMINATED)) {
+                return failure(boot.config.members[i], "died during startup");
+            }
+        }
     }
-    const abi_message_header header{fileservice::NAMESPACE_ROOTS, 0, 1};
-    sys_copy_out(0, &header, sizeof(header));
-    sys_copy_out(HANDLE_AT, roots, sizeof(roots));
-    if (sys_is_error(sys_channel_send(g_children[files].mailbox, 0, sizeof(header), HANDLE_AT, 2))) {
-        sys_print("coord: files namespace endowment failed\n");
-        return false;
+    if (!interactive) {
+        for (; pos < boot.config.count; ++pos) {
+            if (!start_member(pos, archive, size)) { return failure(boot.config.members[pos], "batch launch failed"); }
+        }
     }
-    // Every child now has its inputs and can make progress independently.
-    return wait_for_provider(initrd) && wait_for_provider(ram) && wait_for_registration(files);
+    return true;
 }
 
 // A successful OPEN_RIGHTS or SNAPSHOT reply transfers exactly one handle.
@@ -593,13 +645,11 @@ bool receive_initrd(Terminal& terminal) {
         (void)sys_handle_close(vmo);
         return false;
     }
-    bool ready = bootstrap_archive(reinterpret_cast<const void*>(mapping), payload.size_bytes, terminal.count != 0);
+    bool ready =
+        bootstrap_archive(reinterpret_cast<const void*>(mapping), payload.size_bytes, vmo, terminal.count != 0);
     if (sys_is_error(sys_vmo_unmap(mapping))) { ready = false; }
-    if (!ready) {
-        (void)sys_handle_close(vmo);
-        return false;
-    }
-    if (!endow_file_server(vmo, payload.size_bytes)) { return false; }
+    if (vmo != UINT64_MAX) { sys_handle_close(vmo); }
+    if (!ready) { return false; }
     sys_print("coord: initrd ready\n");
     return true;
 }
@@ -729,7 +779,9 @@ extern "C" int main() {
             return 1;
         }
         // A missing or invalid application must not take down the service environment.
-        if (!start_shell(terminal)) { sys_print("coord: shell unavailable\n"); }
+        if (g_initrd_root != UINT64_MAX && boot.config.find(fileservice::NAME) && !start_shell(terminal)) {
+            sys_print("coord: shell unavailable\n");
+        }
     }
     sys_print("coord: serving\n");
 

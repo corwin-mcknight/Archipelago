@@ -6,5 +6,6 @@
 include $(FILESDIR)/../../shared/live.mk
 
 pkg_install:
-	mkdir -p $(D)/boot
+	mkdir -p $(D)/boot $(D)/usr/share/initrd/etc
+	cp $(LIVE_SOURCES)/bootstrap.conf $(D)/usr/share/initrd/etc/bootstrap.conf
 	cp $(OBJ_DIR)/$(PN).bin $(D)/boot/$(PN).bin

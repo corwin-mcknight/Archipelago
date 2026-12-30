@@ -11,9 +11,13 @@ pkg_build:
 	$(build_live)
 	$(build_live) SRC_DIRS=writer TARGET_EXEC=writer.elf
 	$(build_live) SRC_DIRS=probe TARGET_EXEC=probe.elf
+	$(build_live) SRC_DIRS=boot OBJ_DIR=$(OBJ_DIR)/slow TARGET_EXEC=slow.elf
+	$(build_live) SRC_DIRS=boot OBJ_DIR=$(OBJ_DIR)/silent TARGET_EXEC=silent.elf CPPFLAGS=-DREGISTER_ONLY
+	$(build_live) SRC_DIRS=boot OBJ_DIR=$(OBJ_DIR)/early TARGET_EXEC=early.elf CPPFLAGS=-DEARLY_EXIT
 
 pkg_install:
 	mkdir -p $(D)/usr/share/initrd/bootstrap
 	cp $(OBJ_DIR)/$(PN).elf $(D)/usr/share/initrd/bootstrap/$(PN).elf
 	cp $(OBJ_DIR)/writer.elf $(D)/usr/share/initrd/bootstrap/writer.elf
+	cp $(OBJ_DIR)/slow/slow.elf $(OBJ_DIR)/silent/silent.elf $(OBJ_DIR)/early/early.elf $(D)/usr/share/initrd/bootstrap/
 	$(call install_program,probe.elf,bin/probe,probe/manifest.json)

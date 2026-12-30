@@ -49,6 +49,9 @@ static void parent_mail(void* ctx, uint64_t result) {
             g_refused = 1;
             return;
         }
+        const abi_message_header ready = {ABI_COORD_OP_READY, 0, 0};
+        sys_copy_out(0, &ready, sizeof(ready));
+        if (sys_is_error(sys_channel_send(ABI_BOOTSTRAP_HANDLE, 0, sizeof(ready), 0, 0))) { g_refused = 1; }
         sys_print("echo: registered\n");
         return;
     }
