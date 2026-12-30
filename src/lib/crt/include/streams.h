@@ -39,8 +39,9 @@ inline bool bootstrap() {
     uint64_t ends[3] = {NONE, NONE, NONE};
     sys_copy_in(ends + (3 - count), at, count * sizeof(uint64_t));
     for (size_t i = 3 - count; i < 3; ++i) {
-        const auto rights = ABI_RIGHT_WAIT | (i ? ABI_RIGHT_WRITE : ABI_RIGHT_READ);
-        if ((sys_obj_info(ends[i]) >> 32) != rights) {
+        const auto rights = ABI_RIGHT_DUPLICATE | ABI_RIGHT_WAIT | (i ? ABI_RIGHT_WRITE : ABI_RIGHT_READ);
+        const auto info   = sys_obj_info(ends[i]);
+        if (static_cast<uint32_t>(info) != ABI_TYPE_SOCKET || (info >> 32) != rights) {
             sys_close_arrived(got, at);
             return false;
         }
@@ -48,6 +49,32 @@ inline bool bootstrap() {
     input      = ends[0];
     output     = ends[1];
     diagnostic = ends[2];
+    return true;
+}
+
+// Give the child only the requested direction and WAIT. Never move an original, even
+// when a later duplicate fails. The caller owns the packet on both return paths.
+inline bool share(startup& packet, uint64_t in = input, uint64_t out = output, uint64_t err = diagnostic) {
+    auto& r = packet.record;
+    if (r.input || r.output || r.diagnostic || (out == NONE) != (err == NONE) || (in != NONE && out == NONE)) {
+        return false;
+    }
+    const uint64_t originals[] = {in, out, err};
+    uint16_t* slots[]          = {&r.input, &r.output, &r.diagnostic};
+    const auto before          = r.handle_count;
+    for (size_t i = 0; i < 3; ++i) {
+        if (originals[i] == NONE) { continue; }
+        const auto rights = ABI_RIGHT_WAIT | (i ? ABI_RIGHT_WRITE : ABI_RIGHT_READ);
+        const auto copy   = sys_handle_duplicate(originals[i], rights);
+        const auto info   = sys_is_error(copy) ? NONE : sys_obj_info(copy);
+        if (static_cast<uint32_t>(info) != ABI_TYPE_SOCKET || (info >> 32) != rights ||
+            !startup_attach(&packet, slots[i], copy)) {
+            if (!sys_is_error(copy)) { sys_handle_close(copy); }
+            while (r.handle_count > before) { sys_handle_close(packet.handles[--r.handle_count]); }
+            r.input = r.output = r.diagnostic = 0;
+            return false;
+        }
+    }
     return true;
 }
 

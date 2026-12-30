@@ -1,5 +1,6 @@
 #include <abi/syscall.h>
 #include <startup.h>
+#include <streams.h>
 #include <sys.h>
 
 namespace {
@@ -86,8 +87,42 @@ bool deliver(Mode mode) {
            (sys_object_wait(output.receive, 0, 0) & ABI_SOCKET_SIGNAL_PEER_CLOSED) &&
            (sys_object_wait(error.receive, 0, 0) & ABI_SOCKET_SIGNAL_PEER_CLOSED);
 }
+bool share_and_resume() {
+    Pair output, error, carrier, input;
+    if (!output.open(true) || !error.open(true) || !input.open(true) || !carrier.open()) { return false; }
+    startup tx, rx;
+    startup_init(&tx);
+    // Failing the final copy must roll back the previous two.
+    if (streams::share(tx, input.send, output.send, carrier.send) || tx.record.handle_count) { return false; }
+    const auto writer = ABI_RIGHT_WRITE | ABI_RIGHT_WAIT | ABI_RIGHT_DUPLICATE;
+    if (sys_handle_restrict(output.send, writer) || sys_handle_restrict(error.send, writer) ||
+        sys_handle_restrict(input.send, ABI_RIGHT_READ | ABI_RIGHT_WAIT | ABI_RIGHT_DUPLICATE) ||
+        !streams::share(tx, input.send, output.send, error.send) || !startup_send(carrier.send, &tx) ||
+        !startup_receive(carrier.receive, &rx)) {
+        return false;
+    }
+    const auto child    = startup_handle(&rx, rx.record.output);
+    const auto child_in = startup_handle(&rx, rx.record.input);
+    bool ok = sys_is_error(sys_handle_duplicate(child, ABI_RIGHT_WRITE)) &&
+              sys_is_error(sys_socket_read(child, 0, 1)) && sys_is_error(sys_socket_write(child_in, 0, 1)) &&
+              sys_stage(0, "c") == 1 && sys_socket_write(child, 0, 1) == 1 &&
+              sys_socket_write(input.receive, 0, 1) == 1 && sys_socket_read(child_in, 0, 1) == 1;
+    startup_close(&rx);
+    // A failed send consumes just the duplicates, including when there is no input.
+    sys_handle_close(carrier.take());
+    ok = ok && streams::share(tx, streams::NONE, output.send, error.send) && !startup_send(carrier.receive, &tx) &&
+         sys_stage(0, "p") == 1 && sys_socket_write(output.send, 0, 1) == 1 &&
+         sys_socket_read(output.receive, 0, 2) == 2 && sys_ipc_base()[0] == 'c' && sys_ipc_base()[1] == 'p';
+    sys_handle_close(output.take());
+    sys_handle_close(input.take());
+    sys_handle_close(error.take());
+    return ok && (sys_object_wait(output.receive, 0, 0) & ABI_SOCKET_SIGNAL_PEER_CLOSED) &&
+           (sys_object_wait(input.receive, 0, 0) & ABI_SOCKET_SIGNAL_PEER_CLOSED) &&
+           (sys_object_wait(error.receive, 0, 0) & ABI_SOCKET_SIGNAL_PEER_CLOSED);
+}
 }  // namespace
 
 bool startup_selftest() {
-    return deliver(Mode::Complete) && deliver(Mode::Missing) && deliver(Mode::Reordered) && deliver(Mode::ExcessRights);
+    return share_and_resume() && deliver(Mode::Complete) && deliver(Mode::Missing) && deliver(Mode::Reordered) &&
+           deliver(Mode::ExcessRights);
 }

@@ -199,7 +199,7 @@ ktl::result<void> endow_initrd(const ktl::ref<Task>& task, ConsoleStreams* conso
             if (created_pair.is_err()) { return false; }
             auto pair = created_pair.unwrap();
             end       = ktl::move(pair.first);
-            return escrow_into(mail, ktl::move(pair.second), access | RIGHT_WAIT);
+            return escrow_into(mail, ktl::move(pair.second), access | RIGHT_WAIT | RIGHT_DUPLICATE);
         };
         if (!attach(local.input, RIGHT_READ) || !attach(local.output, RIGHT_WRITE) ||
             !attach(local.error, RIGHT_WRITE)) {
