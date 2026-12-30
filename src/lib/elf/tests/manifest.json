@@ -1,0 +1,15 @@
+{
+    "application": {"id": "com.example.demo", "name": "Demo"},
+    "requires": {"files": "com.archipelago.files.v2"},
+    "optional": {"audio": "com.archipelago.audio"},
+    "provides": ["com.example.demo"],
+    "activation": "on-demand",
+    "entitlements": {
+        "required": {
+            "read": {"arguments": "all"},
+            "write": {"arguments": 0},
+            "info": true
+        },
+        "optional": {"camera": [], "network": ["one", "two"]}
+    }
+}

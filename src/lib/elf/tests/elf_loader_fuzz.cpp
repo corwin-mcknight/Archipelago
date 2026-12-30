@@ -14,6 +14,7 @@
 // Freestanding like the code under test: malloc/free are declared here and satisfied by libc at link.
 
 #include <elf/loader.h>
+#include <elf/manifest.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -42,6 +43,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         (void)sink;
     }
 
+    elf::Manifest manifest;
+    if (elf::parse_manifest(blob, size, manifest)) {
+        for (const auto& d : manifest) {
+            if (manifest.find(d.field, d.key) != &d || (d.value_size && d.value[d.value_size - 1])) {
+                __builtin_trap();
+            }
+        }
+    }
     free(blob);
     return 0;
 }

@@ -1,0 +1,7 @@
+{
+    "application": {
+        "id": "com.archipelago.test.probe",
+        "name": "Launch probe",
+        "version": "1"
+    }
+}

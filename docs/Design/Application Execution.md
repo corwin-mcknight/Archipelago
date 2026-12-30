@@ -20,7 +20,7 @@ A missing executable, invalid image, malformed manifest, unavailable required pr
 
 ## Executable manifests
 
-An application carries a **versioned binary descriptor** in an Archipelago ELF `PT_NOTE` segment. The format is independent of Plume, the source language and the in-memory startup ABI. A human-readable source compiled by `mantool` is the first authoring path. Plume uses the same representation as external toolchains. A developer can inspect, validate, attach, extract, edit or remove a manifest after linking. These are tool capabilities, not a frozen command-line grammar.
+An application carries a **versioned binary descriptor** in an Archipelago ELF `PT_NOTE` segment. See [Application manifests](Application%20Manifests.md) for the implemented v1 format and host commands. The descriptor can be generated independently of Plume and the application's source language.
 
 | Information | Meaning |
 | --- | --- |

@@ -60,7 +60,7 @@ bool launch_probe(uint64_t root, uint64_t text) {
     if (!snapshot(root, empty, size) || size != 0) { return false; }
     constexpr auto parent = ABI_BOOTSTRAP_HANDLE;
     // A rejected text file must leave init and the loader usable for the next request.
-    return launch(text, static_cast<uint32_t>(ABI_ERR_INVALID_OPERATION)) && open(root, "boot/bin/probe.elf", &probe) &&
+    return launch(text, static_cast<uint32_t>(ABI_ERR_INVALID_OPERATION)) && open(root, "boot/bin/probe", &probe) &&
            send(parent, ABI_COORD_OP_REGISTER, 11, sys_stage(HEADER, PROBE_READY)) &&
            receive(parent, ABI_COORD_OP_REGISTER, 11, 0) == HEADER && launch(probe.handle, 0) &&
            receive(parent, ABI_COORD_OP_CONNECTION, 0, 0, &peer, STARTUP_TIMEOUT_NS) ==
@@ -306,7 +306,7 @@ bool file_service_selftest() {
         sys_print("selftest: launch from file snapshot failed\n");
         return false;
     }
-    sys_print("selftest: launched /boot/bin/probe.elf through init\n");
+    sys_print("selftest: launched /boot/bin/probe through init\n");
     boot.close();
     root.close();
     if (!backpressure(data.handle, file.handle)) {

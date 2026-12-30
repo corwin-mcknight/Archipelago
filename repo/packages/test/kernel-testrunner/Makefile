@@ -20,7 +20,7 @@ FILESSRC := $(LIVE_SOURCES)/srv/files
 OBJDIR  := $(BUILD_DIR)/obj/test/kernel-testrunner
 RUNNER  := $(OBJDIR)/host-test-runner
 
-INC_KERNEL := -I $(ELFSRC)/include -I $(INITRDSRC)/include -I $(FILESSRC)/include -I $(KSRC)/includes/std -I $(KSRC)/includes
+INC_KERNEL := -I $(OBJDIR) -I $(ELFSRC)/include -I $(INITRDSRC)/include -I $(FILESSRC)/include -I $(KSRC)/includes/std -I $(KSRC)/includes
 INC_CRT    := -I $(LIVE_SOURCES)/lib/crt/include
 INC_HOST   := -I $(KSRC)/includes
 
@@ -65,7 +65,7 @@ HOSTED_SRCS := $(wildcard $(HOSTED_DIR)/*.cpp) $(ELFSRC)/tests/elf_loader_test.c
 SUPPORT_SRCS := $(KSRC)/core/std/stdlib.cpp $(KSRC)/obj/object.cpp $(KSRC)/obj/handle_table.cpp \
 	$(KSRC)/obj/channel.cpp $(KSRC)/obj/socket.cpp $(KSRC)/obj/type_registry.cpp $(KSRC)/task/task.cpp \
 	$(KSRC)/task/sync/execution_context.cpp $(KSRC)/task/sync/lockdep.cpp \
-	$(KSRC)/task/sync/mutex.cpp $(ELFSRC)/parse.cpp $(KSRC)/syscalls/handle.cpp $(KSRC)/syscalls/common.cpp $(KSRC)/task/ipc_range.cpp \
+	$(KSRC)/task/sync/mutex.cpp $(ELFSRC)/parse.cpp $(ELFSRC)/manifest.cpp $(KSRC)/syscalls/handle.cpp $(KSRC)/syscalls/common.cpp $(KSRC)/task/ipc_range.cpp \
 	$(KSRC)/obj/port.cpp $(KSRC)/mm/slab_heap.cpp $(KSRC)/mm/object_arena.cpp \
 	$(INITRDSRC)/reader.cpp $(FILESSRC)/archive.cpp
 
@@ -75,6 +75,8 @@ AMP_OBJS := $(addprefix $(OBJDIR)/,$(addsuffix .o,$(basename $(notdir $(AMP_SRCS
 pkg_build:
 	@echo "[plume] Building host test runner"
 	mkdir -p $(OBJDIR)
+	python3 $(FILESDIR)/../../shared/mantool.py compile $(ELFSRC)/tests/manifest.json $(OBJDIR)/manifest.bin
+	python3 -c 'import sys; print(",".join(map(str, sys.stdin.buffer.read())))' < $(OBJDIR)/manifest.bin > $(OBJDIR)/manifest.inc
 	@for src in $(AMP_SRCS); do \
 		obj=$(OBJDIR)/$$(basename $$src .cpp).o; \
 		echo "  CXX (amplifier) $$src"; \

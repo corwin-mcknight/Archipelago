@@ -28,7 +28,7 @@ pkg_build:
 	mkdir -p $(OBJDIR)
 	$(fuzz) $(FUZZ_SRC)/fmt_fuzz.cpp $(KSRC)/core/std/stdlib.cpp -o $(OBJDIR)/fuzz-fmt
 	$(fuzz) $(FUZZ_SRC)/json_escape_fuzz.cpp -o $(OBJDIR)/fuzz-json
-	$(fuzz) $(ELFSRC)/tests/elf_loader_fuzz.cpp $(ELFSRC)/parse.cpp -o $(OBJDIR)/fuzz-elf-loader
+	$(fuzz) $(ELFSRC)/tests/elf_loader_fuzz.cpp $(ELFSRC)/parse.cpp $(ELFSRC)/manifest.cpp -o $(OBJDIR)/fuzz-elf-loader
 	$(fuzz) $(FUZZ_SRC)/rb_tree_fuzz.cpp -o $(OBJDIR)/fuzz-rbtree
 
 pkg_install:
