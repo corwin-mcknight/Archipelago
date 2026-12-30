@@ -159,7 +159,7 @@ If the channel is destroyed while handles are in escrow, the kernel closes them 
 The transferred handle arrives with a new handle ID but the same rights.
 The object's reference count is unaffected during transfer because the reference moves rather than being copied and released.
 
-On types that support [duplication](Handle%20Table.md#creation-and-duplication), a sender with `RIGHT_DUPLICATE` can keep its own handle and send a narrower duplicate. Current channel and socket ends are move-only. A sender can restrict such a handle in place before transfer, giving up the endpoint. [Shared foreground streams](Standard%20Streams.md#foreground-execution) require a change to socket sharing.
+On types that support [duplication](Handle%20Table.md#creation-and-duplication), a sender with `RIGHT_DUPLICATE` can keep its own handle and send a narrower duplicate. Channel ends remain move-only. [Shared foreground streams](Standard%20Streams.md#foreground-execution) use socket duplicates. All copies refer to one endpoint, so peers can drain buffered bytes and observe closure after its last reference disappears.
 
 A transfer right on the channel handle gates whether handle transfer is permitted through that channel.
 A channel without transfer rights can carry data messages but not handles.

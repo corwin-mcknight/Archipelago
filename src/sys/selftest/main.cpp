@@ -428,27 +428,27 @@ extern "C" int main() {
                        (sig & abi::syscall::SOCKET_SIGNAL_READABLE) == 0;
         ok           = ok && static_cast<int64_t>(sys_socket_read(ends[1], OUT_AT, 64)) == ABI_ERR_WOULD_BLOCK;
 
-        // Restrict the move-only ends in place, then exercise real syscall rights checks.
+        // Restrict the shareable ends in place, then exercise real syscall rights checks.
         const uint64_t original = sys_obj_info(ends[0]);
         ok                      = ok && sys_is_error(sys_handle_restrict(ends[0], (1ull << 32) | ABI_RIGHT_WRITE));
         ok                      = ok && sys_obj_info(ends[0]) == original;
         ok                      = ok && sys_handle_restrict(ends[0], ABI_RIGHT_WRITE | ABI_RIGHT_WAIT) == 0;
-        ok                      = ok && sys_handle_remove_rights(ends[1], ABI_RIGHT_WRITE | (1ull << 63)) == 0;
-        ok                      = ok && sys_handle_remove_rights(ends[1], ABI_RIGHT_WRITE) == 0;
-        ok                      = ok && (sys_obj_info(ends[1]) >> 32) == (ABI_RIGHT_READ | ABI_RIGHT_WAIT);
-        ok                      = ok && (sys_obj_info(ends[0]) >> 32) == (ABI_RIGHT_WRITE | ABI_RIGHT_WAIT);
-        ok                      = ok && sys_is_error(sys_handle_restrict(ends[0], ABI_RIGHT_READ | ABI_RIGHT_WRITE));
-        ok                      = ok && sys_is_error(sys_socket_read(ends[0], OUT_AT, 1));
-        ok                      = ok && sys_is_error(sys_socket_write(ends[1], DATA_AT, 1));
-        ok                      = ok && sys_is_error(sys_handle_duplicate(ends[0], ABI_RIGHT_WRITE));
+        ok = ok && sys_handle_remove_rights(ends[1], ABI_RIGHT_WRITE | ABI_RIGHT_DUPLICATE | (1ull << 63)) == 0;
+        ok = ok && sys_handle_remove_rights(ends[1], ABI_RIGHT_WRITE) == 0;
+        ok = ok && (sys_obj_info(ends[1]) >> 32) == (ABI_RIGHT_READ | ABI_RIGHT_WAIT);
+        ok = ok && (sys_obj_info(ends[0]) >> 32) == (ABI_RIGHT_WRITE | ABI_RIGHT_WAIT);
+        ok = ok && sys_is_error(sys_handle_restrict(ends[0], ABI_RIGHT_READ | ABI_RIGHT_WRITE));
+        ok = ok && sys_is_error(sys_socket_read(ends[0], OUT_AT, 1));
+        ok = ok && sys_is_error(sys_socket_write(ends[1], DATA_AT, 1));
+        ok = ok && sys_is_error(sys_handle_duplicate(ends[0], ABI_RIGHT_WRITE));
 
         // Two writes, one read: a stream has no boundaries.
-        const char* joined      = "hello stream";
-        size_t first            = sys_stage(DATA_AT, "hello ");
-        ok                      = ok && sys_socket_write(ends[0], DATA_AT, first) == first;
-        size_t second           = sys_stage(DATA_AT, "stream");
-        ok                      = ok && sys_socket_write(ends[0], DATA_AT, second) == second;
-        ok                      = ok && sys_socket_read(ends[1], OUT_AT, 64) == first + second;
+        const char* joined = "hello stream";
+        size_t first       = sys_stage(DATA_AT, "hello ");
+        ok                 = ok && sys_socket_write(ends[0], DATA_AT, first) == first;
+        size_t second      = sys_stage(DATA_AT, "stream");
+        ok                 = ok && sys_socket_write(ends[0], DATA_AT, second) == second;
+        ok                 = ok && sys_socket_read(ends[1], OUT_AT, 64) == first + second;
         for (size_t i = 0; ok && i < first + second; i++) { ok = ipc[OUT_AT + i] == joined[i]; }
 
         // Fill to backpressure: writes accept until the buffer is full, then fail; WRITABLE

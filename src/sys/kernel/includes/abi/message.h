@@ -62,7 +62,7 @@ static_assert(offsetof(abi_message_header, txid) == 8, "txid is the envelope's s
 // the child was started and bound to init. No task or construction handle is returned.
 //
 // STDIO (coordinator -> stream-aware child): unsolicited header, no payload.
-// Handle order is stdin (READ|WAIT), stdout and stderr (WRITE|WAIT). Two
+// The shell gets DUPLICATE plus READ|WAIT for stdin and WRITE|WAIT for stdout and stderr. Two
 // handles omit stdin. Zero handles explicitly selects detached diagnostics.
 #define ABI_COORD_OP_IMAGE 1u
 #define ABI_COORD_OP_REGISTER 2u

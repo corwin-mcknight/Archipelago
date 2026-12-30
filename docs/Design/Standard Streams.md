@@ -11,7 +11,7 @@ A program writes its output and reads its input. A pipeline can use a single soc
 ## The Stdio Endowment
 The kernel command **`shell`** creates three socket pairs and includes the child ends in init’s INITRD message after the archive VMO. The kernel shell thread relays terminal input and drains both output sockets until both writers close. It remains the sole terminal reader. During the session the log retains ordinary messages in history and displays warnings and errors.
 
-Init moves the three ends into one **STDIO** message on the shell’s bootstrap channel. The shell startup wrapper consumes its self handles and then this message before running the command loop. The runtime checks the handle rights in order. Input has Read and Wait, and output and error each have Write and Wait. Two handles omit input. An explicit empty message selects batch mode and debug output. Bootstrap servers keep their own mailbox protocols.
+Init moves the three ends into one **STDIO** message on the shell’s bootstrap channel. The shell startup wrapper consumes its self handles and then this message before running the command loop. The runtime checks the handle rights in order. Each shell endpoint has Duplicate and Wait. Input also has Read. Output and error each have Write. Two handles omit input. An explicit empty message selects batch mode and debug output. Bootstrap servers keep their own mailbox protocols.
 
 The runtime waits for readiness and handles short writes. The shell keeps command feedback on the same stream as echo and prompts to preserve ordering. Startup failures use the error stream.
 
@@ -19,7 +19,9 @@ The runtime waits for readiness and handles short writes. The shell keeps comman
 
 The shell supplies **shared socket ends** to a foreground task, retaining its own ends. It suspends input reads until the task terminates. The child receives directional stream rights and uses the same terminal without an extra shell relay. A separate console server is unnecessary for this path. On failure the shell must keep its streams usable.
 
-Today socket ends are [move-only](../../src/sys/kernel/includes/kernel/obj/socket.h). Sharing requires explicit support for a second reference, preserving direction and defining last-close behavior. The shell must retain its own endpoints even when startup fails part way through. The foreground convention alone cannot prevent a program passing its input end to a longer-lived task.
+A [socket end](../../src/sys/kernel/includes/kernel/obj/socket.h) starts with Read, Write, Wait and Duplicate. All copies refer to the same byte queues. Bytes read from one copy are consumed for all copies. The peer observes closure only after the final reference disappears and can still drain buffered bytes. Ports and in-flight messages can also hold references.
+
+The [stream helper](../../src/lib/crt/include/streams.h) stages a narrower copy of each shell handle for the startup record, omitting Duplicate and preserving only Wait and the requested direction. Partial failure discards the staged copies. Missing input stays absent. A foreground program can still transfer its copy to another task.
 
 The terminal input provider recognizes **Ctrl-C** out of band and signals a dedicated waitable object. The shell waits for interruption or task termination. Interruption uses the foreground task's kill authority and waits for completion before resuming input. An interrupt racing a normal exit must never carry over to the next foreground task. This path works even when the program is not reading input. Other tasks continue running.
 

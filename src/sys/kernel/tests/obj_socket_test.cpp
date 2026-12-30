@@ -163,3 +163,27 @@ KTEST_CASE(obj_socket_restrict_preserves_lifetime_and_hangup) {
     char byte;
     KTEST_EXPECT_ERR(in->read(&byte, 1), ktl::errc::peer_closed);
 }
+
+KTEST_CASE(obj_socket_shared_foreground_last_close) {
+    for (unsigned parent_first = 0; parent_first < 2; ++parent_first) {
+        KTEST_UNWRAP(pair, Socket::create());
+        HandleTable table;
+        KTEST_UNWRAP(parent, table.insert(ktl::move(pair.first), Socket::DEFAULT_RIGHTS));
+        KTEST_REQUIRE_TRUE(table.restrict_rights(parent, RIGHT_WRITE | RIGHT_WAIT | RIGHT_DUPLICATE).is_ok());
+        KTEST_UNWRAP(child, table.duplicate(parent, RIGHT_READ | RIGHT_WRITE | RIGHT_WAIT));
+        KTEST_EXPECT_ERR(table.get<Socket>(child, RIGHT_READ), ktl::errc::rights_violation);
+        KTEST_EXPECT_ERR(table.duplicate(child, RIGHT_WRITE), ktl::errc::rights_violation);
+        KTEST_REQUIRE_TRUE(table.close(parent_first ? parent : child).is_ok());
+        KTEST_EXPECT_FALSE(pair.second->signals() & Socket::SIGNAL_PEER_CLOSED);
+        auto remaining = parent_first ? child : parent;
+        {
+            KTEST_UNWRAP(out, table.get<Socket>(remaining, RIGHT_WRITE | RIGHT_WAIT));
+            KTEST_EXPECT_EQUAL(write_str(out, "still open"), 10u);
+        }
+        KTEST_REQUIRE_TRUE(table.close(remaining).is_ok());
+        KTEST_EXPECT_TRUE(pair.second->signals() & Socket::SIGNAL_PEER_CLOSED);
+        KTEST_EXPECT_TRUE(read_equals(pair.second, "still open"));
+        char byte;
+        KTEST_EXPECT_ERR(pair.second->read(&byte, 1), ktl::errc::peer_closed);
+    }
+}

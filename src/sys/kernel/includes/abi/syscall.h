@@ -183,6 +183,8 @@
 //
 // Direction is a property of the handle, not the object: an end without the write right is a
 // read-only stream, so a pipe is this same pair with the opposing right stripped from each side.
+// New ends may be duplicated with a subset of their rights. Copies share the same buffers.
+// PEER_CLOSED asserts after the last reference to the opposite endpoint disappears.
 // Data moves only through the IPC buffer, like every other syscall.
 #define ABI_SYS_SOCKET_CREATE                                     \
     21ull /* arg0 = IPC-buffer offset where the kernel writes the \

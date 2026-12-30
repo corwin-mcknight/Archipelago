@@ -29,10 +29,9 @@ class Socket : public Object {
     static constexpr uint32_t SIGNAL_WRITABLE    = static_cast<uint32_t>(::abi::syscall::SOCKET_SIGNAL_WRITABLE);
     static constexpr uint32_t SIGNAL_PEER_CLOSED = static_cast<uint32_t>(::abi::syscall::SOCKET_SIGNAL_PEER_CLOSED);
 
-    // Move-only handles, like Channel and for the same reason: PEER_CLOSED fires on the last
-    // close, so duplicated ends would make hangup unreadable. No TRANSFER either -- carrying a
-    // socket end in a message is gated by the channel handle it rides, not by this handle.
-    static constexpr Rights DEFAULT_RIGHTS       = RIGHT_READ | RIGHT_WRITE | RIGHT_WAIT;
+    // Copies share one endpoint and its byte queues. The peer sees closure only after the
+    // final reference is dropped. A launcher can omit DUPLICATE in the child's copy.
+    static constexpr Rights DEFAULT_RIGHTS       = RIGHT_READ | RIGHT_WRITE | RIGHT_WAIT | RIGHT_DUPLICATE;
 
     struct Pair {
         ktl::ref<Socket> first;
