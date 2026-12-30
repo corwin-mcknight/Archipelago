@@ -56,9 +56,13 @@ Executor opens the path with byte-read access and no descendant rights. It asks 
 
 This private exchange currently prepares only the bootstrap shell. It does not implement public application launch, resolve a new application's grants or return a task handle to an ordinary caller.
 
-Init sends the shell a **STDIO** message before serving requests. With terminal sockets attached, init skips the selftest and writer fixtures so the user starts with an empty RAM filesystem. The shell connects to the public `files` service and accepts `help`, `ls`, `cat`, `write`, `append` and `exit`. Closing the terminal ends the shell and leaves init running. Launching arbitrary programs from the prompt is still unsupported.
+Init creates the registry before giving the factory to the loader. The shell receives a **native startup record** with a fresh file service connection for its working directory `/` and an empty, read-only RegistryView. The shell currently declares no service aliases. It uses the directory handle directly for file operations.
 
-With no attached terminal, init sends an empty STDIO message. The shell reads commands from `/boot/etc/shell.rc`, uses the debug output syscall and exits at end of file.
+The launcher restricts its task handle to Read, Write and Wait. If delivery fails, it stops the new task. On success init closes its copy of the task handle and the shell continues independently. The CRT closes the startup channel before calling `app_main`, so init does not track this channel as a service mailbox.
+
+With terminal sockets attached, init passes all three streams and skips the selftest and writer fixtures. The shell accepts `help`, `ls`, `cat`, `write`, `append` and `exit`. Closing the terminal ends the shell and leaves init running. Launching arbitrary programs from the prompt is still unsupported.
+
+With no terminal, init supplies `/boot/etc/shell.rc` as the first string argument and omits the streams. The shell reads that script through its directory connection, uses debug output and exits at end of file.
 
 ### Launching a file snapshot
 

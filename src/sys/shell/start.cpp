@@ -1,8 +1,5 @@
-#include <streams.h>
+#include <startup.h>
 
-int shell_main();
+int shell_main(const startup* packet);
 
-extern "C" int main() {
-    if (!streams::bootstrap()) { return 1; }
-    return shell_main();
-}
+extern "C" int app_main(const startup* packet) { return shell_main(packet); }

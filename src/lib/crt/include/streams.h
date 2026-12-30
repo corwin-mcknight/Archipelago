@@ -24,8 +24,8 @@ inline uint64_t& input      = stream_input;
 inline uint64_t& output     = stream_output;
 inline uint64_t& diagnostic = stream_diagnostic;
 
-// The bootstrap shell receives a separate STDIO message. Ordinary applications
-// already have their streams by the time the CRT enters app_main.
+// For legacy bootstrap programs using STDIO. Native applications, including
+// the shell, already have their streams when the CRT enters app_main.
 inline bool bootstrap() {
     constexpr size_t at   = sizeof(abi_message_header);
     constexpr auto parent = ABI_BOOTSTRAP_HANDLE;

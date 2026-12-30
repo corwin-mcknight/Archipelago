@@ -375,6 +375,37 @@ KTEST_CASE(coordinator_boot) {
     KTEST_EXPECT_ALL(echo->exit_code() >> 32 == sys::TASK_EXIT_EXITED, (echo->exit_code() & 0xFFFFFFFF) == 0);
 }
 
+// The interactive record spans two frames. Wait for application output before
+// inspecting the received handles, and keep input open so the shell stays live.
+KTEST_CASE(userspace_shell_native_startup) {
+    using namespace kernel::obj;
+    ConsoleStreams streams;
+    KTEST_UNWRAP(coordinator, launch_coordinator(&streams));
+    for (int i = 0; i < 2000 && !(streams.output->signals() & Socket::SIGNAL_READABLE); ++i) { sleep_ticks(1); }
+    KTEST_REQUIRE_TRUE(streams.output->signals() & Socket::SIGNAL_READABLE);
+    auto shell = find_task_named("shell");
+    KTEST_REQUIRE_TRUE(shell);
+    ktl::vector<HandleInfo> handles;
+    KTEST_REQUIRE_TRUE(shell->handles().snapshot(handles));
+    size_t views = 0, directories = 0, inputs = 0, outputs = 0;
+    for (const auto& handle : handles) {
+        if (handle.type_id == ABI_TYPE_REGISTRY_VIEW) {
+            ++views;
+            KTEST_EXPECT_EQUAL(handle.rights, RIGHT_READ);
+        } else if (handle.type_id == ABI_TYPE_CHANNEL) {
+            ++directories;
+        } else if (handle.type_id == ABI_TYPE_SOCKET) {
+            if (handle.rights == (RIGHT_WAIT | RIGHT_DUPLICATE | RIGHT_READ)) { ++inputs; }
+            if (handle.rights == (RIGHT_WAIT | RIGHT_DUPLICATE | RIGHT_WRITE)) { ++outputs; }
+        }
+    }
+    KTEST_EXPECT_ALL(views == 1, directories == 1, inputs == 1, outputs == 2);
+    streams.input.reset();
+    for (int i = 0; i < 2000 && shell->state() != task_state::TERMINATED; ++i) { sleep_ticks(1); }
+    KTEST_EXPECT_TRUE(shell->state() == task_state::TERMINATED);
+    KTEST_EXPECT_TRUE(task_kill(coordinator).is_ok());
+}
+
 // Drive the shell over real socket ends. Buffered input must drain before EOF,
 // and a command error must leave the next command and its output intact.
 KTEST_CASE(userspace_shell_interactive) {

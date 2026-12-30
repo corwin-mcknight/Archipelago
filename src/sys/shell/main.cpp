@@ -314,20 +314,21 @@ bool run(uint64_t root, uint64_t script) {
 }
 }  // namespace
 
-int shell_main() {
-    Endpoint root, script;
-    size_t size;
-    if (request(ABI_BOOTSTRAP_HANDLE, ABI_COORD_OP_CONNECT, sys_stage(HEADER, NAME), size, &root) != Result::OK) {
-        streams::error("shell: cannot connect to files\n");
-        return 1;
-    }
-    if (streams::interactive()) { return prompt(root.handle) ? 0 : 1; }
-    if (open_node(root.handle, "boot/etc/shell.rc", READ_BYTES, script) != Result::OK) {
+int shell_main(const startup* packet) {
+    const auto root = startup_handle(packet, packet->record.directory);
+    const auto* cwd = packet->record.text + packet->record.cwd.offset;
+    if (!same(cwd, "/")) { return 1; }
+    if (streams::interactive()) { return prompt(root) ? 0 : 1; }
+    const auto* path = startup_argument(packet, 0);
+    Endpoint script;
+    if (!path || path[0] != '/' || !path[1] || open_node(root, path + 1, READ_BYTES, script) != Result::OK) {
         streams::error("shell: startup failed\n");
         return 1;
     }
-    streams::print("shell: reading /boot/etc/shell.rc\n");
-    if (!run(root.handle, script.handle)) {
+    streams::print("shell: reading ");
+    streams::print(path);
+    streams::print("\n");
+    if (!run(root, script.handle)) {
         streams::error("shell: batch failed\n");
         return 1;
     }
