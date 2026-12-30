@@ -1,6 +1,7 @@
 #include <abi/message.h>
 #include <kernel/obj/event.h>
 #include <kernel/obj/registry_view.h>
+#include <kernel/synchronization/lockdep.h>
 #include <kernel/testing/ipc_buffer.h>
 
 #include "registry_fixture.h"
@@ -184,7 +185,11 @@ KTEST_CASE(registry_dormancy_replacement_and_connection_lifetime) {
     KTEST_EXPECT_EQUAL(caller.call(ABI_REGISTRY_PUBLISH_SERVICE, root, SERVICE, pack_handle(replacement)), COLLISION);
     KTEST_EXPECT_TRUE(caller.table.is_valid(replacement));
     auto client = caller.call(ABI_REGISTRY_ACQUIRE, snapshot, LOCAL);
-    auto server = accept(*first.second, caller.table);
+    // Dequeuing the offer must not nest the escrow mutex under the channel
+    // mutex. The provider may have to sleep until a concurrent sender releases it.
+    const auto edges = kernel::synchronization::lockdep::edge_count_for_testing();
+    auto server      = accept(*first.second, caller.table);
+    KTEST_EXPECT_EQUAL(kernel::synchronization::lockdep::edge_count_for_testing(), edges);
     KTEST_REQUIRE_EQUAL(sys_channel_send(*caller.thread, client, 0, 0, 0, 0), 0u);
     KTEST_REQUIRE_EQUAL(caller.call(ABI_REGISTRY_REMOVE, view, LOCAL), 0u);
     first.second.reset();
