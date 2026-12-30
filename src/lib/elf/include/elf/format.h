@@ -96,6 +96,8 @@ constexpr uint32_t PT_LOAD    = 1;
 constexpr uint32_t PT_DYNAMIC = 2;
 constexpr uint32_t PT_INTERP  = 3;
 
+constexpr uint32_t PT_NOTE = 4;
+
 constexpr uint32_t PF_X       = 1u << 0;
 constexpr uint32_t PF_W       = 1u << 1;
 constexpr uint32_t PF_R       = 1u << 2;

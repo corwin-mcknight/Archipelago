@@ -1,4 +1,5 @@
 #include <elf/loader.h>
+#include <elf/manifest.h>
 #include <kernel/testing/testing.h>
 
 using namespace elf;
@@ -83,6 +84,61 @@ KTEST_CASE(elf_loader_accepts_a_well_formed_image) {
     KTEST_EXPECT_EQUAL(loaded.segments[0].memsz, 0x1000ull);
     KTEST_EXPECT_EQUAL(loaded.segments[1].vaddr, 0x401000ull);
     KTEST_EXPECT_ALL((loaded.segments[0].flags & PF_X) != 0, (loaded.segments[1].flags & PF_W) != 0);
+}
+
+KTEST_CASE(manifest_note_matches_host_tool) {
+    // Compile tests/manifest.json using the same host tool that packages the guest.
+    constexpr uint8_t bytes[] = {
+#include "manifest.inc"
+    };
+    Image img(2);
+    Manifest manifest;
+    KTEST_REQUIRE_TRUE(parse_manifest(img.bytes, img.size, manifest));
+    KTEST_EXPECT_FALSE(manifest.present);
+    auto& h             = img.header();
+    const auto& payload = img.phdr(0);
+    auto& note          = img.phdr(1);
+    note.p_type         = PT_NOTE;
+    note.p_offset       = payload.p_offset + 128;
+    note.p_filesz       = 24 + ((sizeof(bytes) + 3) & ~size_t{3});
+    KTEST_REQUIRE_TRUE(note.p_filesz <= img.size - note.p_offset);
+    auto* data                  = img.bytes + note.p_offset;
+    constexpr uint32_t header[] = {12, sizeof(bytes), 1};
+    __builtin_memcpy(data, header, 12);
+    __builtin_memcpy(data + 12, "Archipelago", 12);
+    __builtin_memcpy(data + 24, bytes, sizeof(bytes));
+    KTEST_REQUIRE_TRUE(parse_manifest(img.bytes, img.size, manifest));
+    KTEST_EXPECT_TRUE(manifest.present);
+    KTEST_EXPECT_EQUAL(manifest.count, 11u);
+    auto* service = manifest.find(Field::SERVICE, "files");
+    KTEST_REQUIRE_TRUE(service != nullptr);
+    KTEST_EXPECT_TRUE(__builtin_strcmp(service->value, "com.archipelago.files.v2") == 0);
+    auto* empty = manifest.find(Field::ENTITLEMENT, "camera");
+    KTEST_REQUIRE_TRUE(empty != nullptr);
+    KTEST_EXPECT_EQUAL(empty->flags, Declaration::OPTIONAL | Declaration::SCOPED);
+    KTEST_EXPECT_EQUAL(empty->value_size, 0u);
+    KTEST_EXPECT_TRUE(manifest.find(Field::SERVICE, "missing") == nullptr);
+    KTEST_EXPECT_TRUE(img.parse().is_ok());
+    h.e_phnum   = 3;
+    img.phdr(2) = note;
+    KTEST_EXPECT_FALSE(parse_manifest(img.bytes, img.size, manifest));
+    KTEST_EXPECT_FALSE(manifest.present);
+    h.e_phnum = 2;
+    for (size_t i = 0; i < note.p_filesz; ++i) {
+        KTEST_EXPECT_FALSE(parse_manifest(img.bytes, note.p_offset + i, manifest));
+    }
+    constexpr size_t invalid[] = {0, 4, 6, 8, 9, 10, 12, 14, 16, 18};
+    for (size_t pos : invalid) {
+        data[24 + pos] ^= 0xff;
+        KTEST_EXPECT_FALSE(parse_manifest(img.bytes, img.size, manifest));
+        data[24 + pos] ^= 0xff;
+    }
+    data[12] = 'X';  // A foreign note is not a manifest.
+    KTEST_EXPECT_TRUE(parse_manifest(img.bytes, img.size, manifest));
+    KTEST_EXPECT_FALSE(manifest.present);
+    data[12] = 'A';
+    data[7]  = 0xff;
+    KTEST_EXPECT_FALSE(parse_manifest(img.bytes, img.size, manifest));
 }
 
 KTEST_CASE(elf_loader_rejects_malformed_headers) {

@@ -27,7 +27,7 @@ doctor:
 	@$(DEV) $(PYTHON) -B tools/doctor.py $(TARGET_ARGS)
 
 selfcheck:
-	@$(DEV) $(PYTHON) -m plume.selfcheck
+	@$(DEV) $(PYTHON) -B -m unittest plume.selfcheck plume.test_mantool
 
 build:
 	@$(PLUME) build $(TARGET_ARGS)

@@ -16,5 +16,4 @@ pkg_install:
 	mkdir -p $(D)/usr/share/initrd/bootstrap
 	cp $(OBJ_DIR)/$(PN).elf $(D)/usr/share/initrd/bootstrap/$(PN).elf
 	cp $(OBJ_DIR)/writer.elf $(D)/usr/share/initrd/bootstrap/writer.elf
-	mkdir -p $(D)/usr/share/initrd/bin
-	cp $(OBJ_DIR)/probe.elf $(D)/usr/share/initrd/bin/probe.elf
+	$(call install_program,probe.elf,bin/probe,probe/manifest.json)
