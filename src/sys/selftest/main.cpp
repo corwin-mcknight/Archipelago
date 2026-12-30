@@ -5,7 +5,7 @@
 #include <sys.h>
 
 bool file_service_selftest();
-bool startup_selftest();
+bool startup_selftest(uint64_t factory);
 
 // The user-mode self-check payload: exercises the path a real program takes -- ELF load, private
 // address space, privilege transition, syscalls, exit -- so it deliberately touches memory in each
@@ -205,7 +205,7 @@ extern "C" int main() {
         report(ok, "selftest: application thread ok\n", "selftest: APPLICATION THREAD FAILED\n");
     }
 
-    report(startup_selftest(), "selftest: native startup ok\n", "selftest: NATIVE STARTUP BROKEN\n");
+    report(startup_selftest(thread_factory), "selftest: native startup ok\n", "selftest: NATIVE STARTUP BROKEN\n");
 
     uint64_t dup = sys_handle_duplicate(self_task, ~0ull);
     report(sys_is_error(dup), "selftest: rights check ok\n", "selftest: RIGHTS CHECK MISSED\n");
