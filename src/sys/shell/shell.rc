@@ -1,4 +1,6 @@
 ls /boot/bin
 cat /boot/missing
 pwd
-cat /boot/data/file_service.txt
+cd /boot/data
+pwd
+cat file_service.txt

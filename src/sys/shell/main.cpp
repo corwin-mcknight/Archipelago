@@ -5,10 +5,12 @@
 #include <streams.h>
 #include <sys.h>
 
+#include "path.h"
+
 namespace {
 using namespace fileservice;
 constexpr size_t HEADER = sizeof(abi_message_header);
-static_assert(executor::MAX_PATH == MAX_PATH_BYTES + 1);
+static_assert(executor::MAX_PATH == MAX_PATH_BYTES + 1 && sizeof(shell::Path::text) == executor::MAX_PATH + 1);
 constexpr size_t HANDLES = MESSAGE_BYTES;
 constexpr uint32_t CHUNK = MESSAGE_BYTES - HEADER;
 
@@ -155,7 +157,7 @@ char* token(char*& text) {
 }
 
 Result write_line(uint64_t root, char* path, const char* text, bool create) {
-    if (*path != '/' || !path[1] || !*text) { return error("shell: expected /path text\n"); }
+    if (*path != '/' || !path[1] || !*text) { return error("shell: expected path text\n"); }
     ++path;
     Endpoint parent, file;
     uint64_t directory = root;
@@ -184,7 +186,31 @@ Result write_line(uint64_t root, char* path, const char* text, bool create) {
     return result == Result::OK && size != HEADER ? Result::FATAL : result;
 }
 
-uint64_t shell_view;
+struct Session {
+    uint64_t root;
+    uint64_t view;
+    shell::Path cwd;
+};
+
+Result change_directory(Session& session, const char* input) {
+    shell::Path next;
+    if (!next.resolve(session.cwd.text, *input ? input : "/")) { return error("shell: invalid path\n"); }
+    if (next.text[1]) {
+        Endpoint candidate;
+        auto result = open_node(session.root, next.text + 1, LIST | LOOKUP, candidate);
+        if (result != Result::OK) { return result; }
+        // A writable node can have children even if STAT currently calls it
+        // a file. Ask the provider whether it actually supports listing.
+        const uint64_t cursor = 0;
+        sys_copy_out(HEADER, &cursor, sizeof(cursor));
+        size_t size;
+        result = request(candidate.handle, READ_DIR, sizeof(cursor), size);
+        if (result != Result::OK) { return result; }
+        if (size < HEADER + sizeof(cursor) + sizeof(uint32_t)) { return Result::FATAL; }
+    }
+    session.cwd = next;
+    return Result::OK;
+}
 
 struct Arguments {
     startup packet;
@@ -226,36 +252,43 @@ Result wait_foreground(uint64_t task) {
     return error(number + pos);
 }
 
-Result external(const char* command, char* line) {
-    char path[executor::MAX_PATH];
-    size_t length = 0;
-    if (*command != '/') {
-        constexpr char search[] = "/boot/bin/";
-        for (size_t i = 0; i < sizeof(search) - 1; ++i) { path[length++] = search[i]; }
-    }
+Result external(const Session& session, const char* command, char* line) {
+    bool explicit_path = false;
     for (auto* p = command; *p; ++p) {
-        if (length == sizeof(path) || (*command != '/' && *p == '/')) { return error("shell: invalid path\n"); }
-        path[length++] = *p;
+        if (*p == '/') { explicit_path = true; }
     }
-    if (!executor::absolute(path, length)) { return error("shell: invalid path\n"); }
+    shell::Path path;
+    if ((!explicit_path && (same(command, ".") || same(command, ".."))) ||
+        !path.resolve(explicit_path ? session.cwd.text : "/boot/bin", command) || !path.text[1]) {
+        return error("shell: invalid path\n");
+    }
+    size_t length = 0;
+    while (path.text[length]) { ++length; }
     Arguments args;
     auto& packet = args.packet;
     while (*line) {
         if (!startup_add_string(&packet, token(line))) { return error("shell: too many arguments\n"); }
     }
-    Endpoint directory{sys_registry_acquire(shell_view, "files")};
-    if (sys_is_error(directory.handle) || !startup_directory(&packet, "/", directory.handle)) {
+    // Every launch moves a new connection. The shell keeps its own root.
+    Endpoint directory;
+    if (session.cwd.text[1]) {
+        auto result = open_node(session.root, session.cwd.text + 1, LIST | LOOKUP, directory);
+        if (result != Result::OK) { return result; }
+    } else {
+        directory.handle = sys_registry_acquire(session.view, "files");
+    }
+    if (sys_is_error(directory.handle) || !startup_directory(&packet, session.cwd.text, directory.handle)) {
         return error("shell: cannot share directory\n");
     }
     directory.handle = STARTUP_NONE;
     if (!streams::share(packet)) { return error("shell: cannot share streams\n"); }
-    Endpoint client{sys_registry_acquire(shell_view, "run")};
+    Endpoint client{sys_registry_acquire(session.view, "run")};
     if (sys_is_error(client.handle)) { return error("shell: executor unavailable\n"); }
     const abi_message_header header{executor::RUN, 0, 1};
     const auto& r = packet.record;
     sys_copy_out(0, &header, HEADER);
     sys_copy_out(HEADER, &r, r.size);
-    sys_copy_out(HEADER + r.size, path, length);
+    sys_copy_out(HEADER + r.size, path.text, length);
     sys_copy_out(executor::CARGO, packet.handles, r.handle_count * sizeof(uint64_t));
     if (sys_channel_send(client.handle, 0, HEADER + r.size + length, executor::CARGO, r.handle_count)) {
         return error("shell: launch failed\n");
@@ -277,36 +310,38 @@ Result external(const char* command, char* line) {
     return wait_foreground(task.handle);
 }
 
-Result execute(uint64_t root, char* line) {
+Result execute(Session& session, char* line) {
     char* command = token(line);
     if (!*command) { return Result::OK; }
     if (same(command, "exit")) { return Result::EXIT; }
     if (same(command, "help")) {
         return streams::print(
-                   "ls [/path]          List a directory\n"
-                   "cat /path           Print a file\n"
-                   "write /path text    Create a file with one line\n"
-                   "append /path text   Add a line to an existing file\n"
+                   "cd [path]           Change directory, or return to /\n"
+                   "ls [path]           List a directory\n"
+                   "cat path            Print a file\n"
+                   "write path text     Create a file with one line\n"
+                   "append path text    Add a line to an existing file\n"
                    "pwd                 Print the current directory\n"
-                   "name [arguments]    Run a program from /boot/bin or an absolute path\n"
+                   "name [arguments]    Run a program from /boot/bin or by path\n"
                    "exit                Leave the shell\n")
                    ? Result::OK
                    : Result::FATAL;
     }
-    if (same(command, "write") || same(command, "append")) {
-        char* path = token(line);
-        return write_line(root, path, line, same(command, "write"));
-    }
-    const bool ls = same(command, "ls");
-    if (!ls && !same(command, "cat")) { return external(command, line); }
-    if (ls && !*line) { return list(root); }
-    if (*line != '/') { return error("shell: expected absolute path\n"); }
+    if (same(command, "cd")) { return change_directory(session, line); }
+    const bool ls     = same(command, "ls");
+    const bool write  = same(command, "write");
+    const bool append = same(command, "append");
+    if (!ls && !write && !append && !same(command, "cat")) { return external(session, command, line); }
+    const char* input = write || append ? token(line) : (ls && !*line ? "." : line);
+    shell::Path path;
+    if (!path.resolve(session.cwd.text, input)) { return error("shell: invalid path\n"); }
+    if (write || append) { return write_line(session.root, path.text, line, write); }
     Endpoint node;
-    if (line[1]) {
-        auto result = open_node(root, line + 1, ls ? LIST : READ_BYTES, node);
+    if (path.text[1]) {
+        auto result = open_node(session.root, path.text + 1, ls ? LIST : READ_BYTES, node);
         if (result != Result::OK) { return result; }
     }
-    const auto target = line[1] ? node.handle : root;
+    const auto target = path.text[1] ? node.handle : session.root;
     return ls ? list(target) : cat(target);
 }
 
@@ -314,7 +349,7 @@ Result execute(uint64_t root, char* line) {
 constexpr size_t LINE_BYTES = 512;
 static_assert(LINE_BYTES + sizeof(APPEND_OFFSET) <= CHUNK);
 
-bool prompt(uint64_t root) {
+bool prompt(Session& session) {
     bool after_cr = false;
     if (!streams::print("Archipelago userspace shell. Type help for commands.\n")) { return false; }
     for (;;) {
@@ -363,13 +398,13 @@ bool prompt(uint64_t root) {
             if (!streams::write(&line[used - 1], 1)) { return false; }
         }
         line[used]        = '\0';
-        const auto result = overflow ? error("shell: line too long\n") : execute(root, line);
+        const auto result = overflow ? error("shell: line too long\n") : execute(session, line);
         if (result == Result::EXIT) { return true; }
         if (result == Result::FATAL) { return false; }
     }
 }
 
-bool run(uint64_t root, uint64_t script) {
+bool run(Session& session, uint64_t script) {
     // Commands also use the IPC buffer. Preserve the unread script bytes across them.
     char chunk[CHUNK];
     char line[LINE_BYTES];
@@ -393,7 +428,7 @@ bool run(uint64_t root, uint64_t script) {
                 if (invalid) {
                     streams::error("shell: invalid command line\n");
                 } else if (used) {
-                    const auto result = execute(root, line);
+                    const auto result = execute(session, line);
                     if (result == Result::EXIT) { return true; }
                     if (result == Result::FATAL) { return false; }
                 }
@@ -412,21 +447,20 @@ bool run(uint64_t root, uint64_t script) {
 }  // namespace
 
 int shell_main(const startup* packet) {
-    shell_view      = startup_handle(packet, packet->record.view);
-    const auto root = startup_handle(packet, packet->record.directory);
+    Session session{startup_handle(packet, packet->record.directory), startup_handle(packet, packet->record.view), {}};
     const auto* cwd = packet->record.text + packet->record.cwd.offset;
     if (!same(cwd, "/")) { return 1; }
-    if (streams::interactive()) { return prompt(root) ? 0 : 1; }
+    if (streams::interactive()) { return prompt(session) ? 0 : 1; }
     const auto* path = startup_argument(packet, 0);
     Endpoint script;
-    if (!path || path[0] != '/' || !path[1] || open_node(root, path + 1, READ_BYTES, script) != Result::OK) {
+    if (!path || path[0] != '/' || !path[1] || open_node(session.root, path + 1, READ_BYTES, script) != Result::OK) {
         streams::error("shell: startup failed\n");
         return 1;
     }
     streams::print("shell: reading ");
     streams::print(path);
     streams::print("\n");
-    if (!run(root, script.handle)) {
+    if (!run(session, script.handle)) {
         streams::error("shell: batch failed\n");
         return 1;
     }
