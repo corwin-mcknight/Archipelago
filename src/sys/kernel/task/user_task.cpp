@@ -14,25 +14,30 @@
 #include <kernel/sched/user_task.h>
 #include <std/new.h>
 
+#include <ktl/static_vector>
+
 namespace kernel::sched {
 
 namespace {
 
 [[noreturn]] void user_thread_entry(void* entry) {
-    // The temporary ref from current() must die before enter_user: the kernel stack is
-    // abandoned on exit, so a ref still live here would never run its destructor and
-    // would pin the Thread (and its owner Task) forever.
     uintptr_t kstack_top = 0;
     uintptr_t ipc_base   = 0;
     uintptr_t ipc_size   = 0;
     uintptr_t user_sp    = 0;
+    bool stopped         = false;
     {
-        auto self  = current();
-        kstack_top = self->kstack_top();
-        ipc_base   = self->ipc().user_base();
-        ipc_size   = self->ipc().size_bytes();
-        user_sp    = self->user_stack_pointer();
+        // Borrow the core's reference. Neither exit_current nor enter_user unwinds this stack.
+        kernel::synchronization::irq_off off;
+        const auto& self = cur_cpu().current;
+        kstack_top       = self->kstack_top();
+        ipc_base         = self->ipc().user_base();
+        ipc_size         = self->ipc().size_bytes();
+        user_sp          = self->user_stack_pointer();
+        stopped          = self->killed();
     }
+    // A stop can catch an admitted thread before its creator queues it.
+    if (stopped) { exit_current(); }
     kernel::arch::enter_user(reinterpret_cast<uintptr_t>(entry), user_sp, kstack_top, ipc_base, ipc_size);
 }
 
@@ -216,31 +221,34 @@ ktl::result<void> endow_initrd(const ktl::ref<Task>& task, ConsoleStreams* conso
 }
 
 ktl::result<void> task_kill(const ktl::ref<Task>& task) {
-    if (!task || task.get() == kernel_task().get()) { return ktl::err(ktl::errc::invalid_operation); }
-    if (task->state() == task_state::TERMINATED) { return ktl::result<void>::ok(); }
+    if (!task) { return ktl::err(ktl::errc::invalid_operation); }
+    return task->stop_threads(::abi::syscall::TASK_EXIT_KILLED, 0);
+}
 
-    task->close_thread_creation();
-    // Snapshot outside the interrupts-off window: snapshot_threads takes the task mutex, which may
-    // block. Creation was closed under the same mutex used by add_thread, so the snapshot cannot
-    // miss a new thread. A thread that dies in between is skipped by the DEAD check below.
-    ktl::vector<ktl::ref<Thread>> threads;
-    if (!task->snapshot_threads(threads)) { return ktl::err(ktl::errc::oom); }
+ktl::result<void> Task::stop_threads(uint32_t cause, uint32_t status) {
+    if (this == kernel_task().get()) { return ktl::err(ktl::errc::invalid_operation); }
+    // Every user thread reserves an IPC slot before admission. Exit cannot depend on a heap allocation.
+    ktl::static_vector<ktl::ref<Thread>, IPC_BUFFER_MAX_SLOTS> threads;
+    {
+        kernel::synchronization::lock_guard guard(m_lock);
+        if (m_state == task_state::TERMINATED) { return ktl::result<void>::ok(); }
+        m_accept_threads = false;
+        for (const auto& thread : m_threads) {
+            ensure(threads.push_back(thread), "task: more user threads than IPC slots");
+        }
+    }
 
-    // A task whose every thread is already dead is mid-reap: it terminated on its own, and marking
-    // it killed now would misreport how it died.
     bool any_live = false;
-    for (size_t i = 0; i < threads.size(); i++) { any_live = any_live || threads[i]->state() != thread_state::DEAD; }
-    if (!any_live) { return ktl::result<void>::ok(); }
-
-    task->record_exit(::abi::syscall::TASK_EXIT_KILLED, 0);
-
-    // Under the scheduler lock thread states are stable and no thread can park somewhere new (block_if
-    // and sleep_ticks take the same lock), so nothing marked here slips past the scan.
+    bool recorded = false;
     {
         sched_guard guard(g_sched_lock);
-        for (size_t i = 0; i < threads.size(); i++) {
-            Thread* thread = threads[i].get();
+        for (const auto& thread : threads) {
             if (thread->state() == thread_state::DEAD) { continue; }
+            // A kill racing the reaper must not rewrite a task whose last thread already left.
+            if (!any_live) {
+                recorded = record_first_exit(cause, status);
+                any_live = true;
+            }
             thread->set_killed();
             if (thread->state() != thread_state::BLOCKED) { continue; }
             // Parked on a wait queue: claim resolves the race against ordinary wakers under the
@@ -250,12 +258,14 @@ ktl::result<void> task_kill(const ktl::ref<Task>& task) {
                 ktl::ref<Thread> woken = queue->claim(thread->parked_node());
                 if (woken) { make_ready_locked(ktl::move(woken)); }
             } else {
-                (void)wake_sleeper(thread);
+                (void)wake_sleeper(thread.get());
             }
         }
     }
 
-    if (lifecycle_log_enabled()) { g_log.debug("task: killed id={0}", task->id()); }
+    if (recorded && cause == ::abi::syscall::TASK_EXIT_KILLED && lifecycle_log_enabled()) {
+        g_log.debug("task: killed id={0}", id());
+    }
     return ktl::result<void>::ok();
 }
 
@@ -282,16 +292,15 @@ void teardown_user_task(ktl::ref<Task> task) {
 }
 
 [[noreturn]] void terminate_current_user_task_from_fault(uint64_t cause, uint64_t detail, uintptr_t pc) {
-    auto thread = current();
-    auto task   = thread->owner();
-    assert(task && task.get() != kernel_task().get(), "user fault has no user task");
-
-    // Keep this a single parseable record: a fault path must report enough to correlate an
-    // architecture-specific trap with the task and thread it terminated, without invoking the
-    // crash dumper or touching faultable user memory.
-    g_log.error("task_fault task={0} thread={1} cause={2} detail=0x{3:x} pc=0x{4:p} action=terminate", task->id(),
-                thread->id(), cause, detail, pc);
-    task->record_exit(::abi::syscall::TASK_EXIT_FAULTED, static_cast<uint32_t>(cause));
+    // Drop the references before exit_current abandons this stack.
+    {
+        auto thread      = current();
+        const auto& task = thread->owner();
+        assert(task && task.get() != kernel_task().get(), "user fault has no user task");
+        g_log.error("task_fault task={0} thread={1} cause={2} detail=0x{3:x} pc=0x{4:p} action=terminate", task->id(),
+                    thread->id(), cause, detail, pc);
+        task->record_exit(::abi::syscall::TASK_EXIT_FAULTED, static_cast<uint32_t>(cause));
+    }
 
     // exit_current() queues the thread and switches stacks. It may not run while fault_depth is
     // nonzero, so callers must fault_exit() before this handoff.

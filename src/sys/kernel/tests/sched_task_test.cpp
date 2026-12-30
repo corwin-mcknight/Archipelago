@@ -4,6 +4,7 @@
 #include <kernel/sched/task_construction.h>
 #include <kernel/sched/thread.h>
 #include <kernel/testing/testing.h>
+#include <sys.h>
 
 #include <ktl/ref>
 #include <ktl/string_view>
@@ -80,11 +81,32 @@ KTEST_CASE(sched_task_exit_closes_thread_creation_and_preserves_first_cause) {
     task->remove_thread(thread->id());
 }
 
-KTEST_CASE(sched_task_closing_creation_prevents_admission_before_exit) {
-    auto task = ktl::make_ref<Task>();
-    task->close_thread_creation();
-    KTEST_EXPECT_ERR(task->add_thread(ktl::make_ref<Thread>(task)), ktl::errc::invalid_operation);
-    KTEST_EXPECT_EQUAL(task->thread_count(), 0u);
+// Feed the actual packed result through the CRT. Dispatch and rights checks run in QEMU.
+static uint64_t status_reply;
+uint64_t sys_task_status(uint64_t handle) {
+    KTEST_EXPECT_EQUAL(handle, uint64_t{17});
+    return status_reply;
+}
+
+KTEST_CASE(sched_task_structured_results) {
+    const SysTaskResult cases[] = {{ABI_TASK_EXIT_EXITED, 0},
+                                   {ABI_TASK_EXIT_EXITED, UINT32_MAX},
+                                   {ABI_TASK_EXIT_KILLED, 0},
+                                   {ABI_TASK_EXIT_FAULTED, 0x80000001u}};
+    for (const auto& expected : cases) {
+        Task task;
+        task.record_exit(expected.cause, expected.status);
+        task.record_exit(ABI_TASK_EXIT_FAULTED, 1);
+        status_reply = task.exit_code();
+        SysTaskResult result{};
+        KTEST_EXPECT_EQUAL(sys_task_result(17, &result), uint64_t{0});
+        KTEST_EXPECT_EQUAL(result.cause, expected.cause);
+        KTEST_EXPECT_EQUAL(result.status, expected.status);
+    }
+    SysTaskResult previous{ABI_TASK_EXIT_EXITED, 42};
+    status_reply = static_cast<uint64_t>(ktl::errc::rights_violation);
+    KTEST_EXPECT_EQUAL(sys_task_result(17, &previous), status_reply);
+    KTEST_EXPECT_ALL(previous.cause == ABI_TASK_EXIT_EXITED, previous.status == 42);
 }
 
 KTEST_CASE(sched_task_ipc_slots_exhaust_and_reuse_per_task) {

@@ -5,6 +5,7 @@
 #include <kernel/mm/physmap.h>
 #include <kernel/mm/vmo.h>
 #include <kernel/obj/channel.h>
+#include <kernel/obj/port.h>
 #include <kernel/sched/scheduler.h>
 #include <kernel/sched/task.h>
 #include <kernel/sched/task_construction.h>
@@ -24,6 +25,118 @@ KTEST_MODULE("kernel/task");
 
 // Native lifecycle fixture; the coordinator test below exercises userspace ELF loading.
 constexpr uint32_t NATIVE_STATUS = 42;
+
+// The native fixture creates one port per thread and never closes a handle.
+static ktl::ref<kernel::obj::Port> parked_port(Task& task, uint32_t slot = 1) {
+    using namespace kernel::obj;
+    const HandleId id{slot, 0};
+    KTEST_YIELD_UNTIL(task.handles().is_valid(id));
+    KTEST_UNWRAP(port, task.handles().get<Port>(id));
+    KTEST_YIELD_UNTIL(port->waiters().has_waiters());
+    return port;
+}
+
+KTEST_CASE(user_task_worker_exit) {
+    using namespace kernel::obj;
+    using kernel::testing::UserProgram;
+    UserProgram program;
+    program.block_on_port();
+    program.syscall(ABI_SYS_EXIT, NATIVE_STATUS);
+    const auto leave = program.next_entry();
+    program.syscall(ABI_SYS_THREAD_EXIT);
+    const auto finish = program.next_entry();
+    program.syscall(ABI_SYS_EXIT, 7);
+    KTEST_UNWRAP(task, program.start("launcher"));
+    auto blocked = parked_port(*task);
+
+    // A worker can leave without affecting a blocked sibling or closing admission.
+    KTEST_UNWRAP(worker_id, start_user_thread(task, leave, UserProgram::STACK_TOP - 1024));
+    KTEST_UNWRAP(worker, task->handles().get<Thread>(worker_id));
+    KTEST_YIELD_UNTIL(worker->signals() & Thread::SIGNAL_TERMINATED);
+    KTEST_REQUIRE_TRUE(blocked->waiters().has_waiters());
+    KTEST_REQUIRE_TRUE(task->state() == task_state::RUNNING);
+
+    // As on TASK_BUILD_START, the launcher holds the only external task and mailbox handles.
+    ktl::ref<Channel> mailbox;
+    KTEST_UNWRAP(child, program.start("independent", &mailbox));
+    auto child_port = parked_port(*child);
+    KTEST_REQUIRE_TRUE(task->handles().insert(child, RIGHT_READ | RIGHT_WRITE | RIGHT_WAIT).is_ok());
+    KTEST_REQUIRE_TRUE(task->handles().insert(ktl::move(mailbox), Channel::DEFAULT_RIGHTS).is_ok());
+
+    auto& table = kernel_task()->handles();
+    KTEST_UNWRAP(first, table.duplicate(task->owner_handle(), RIGHT_READ | RIGHT_WAIT));
+    KTEST_UNWRAP(second, table.duplicate(task->owner_handle(), RIGHT_READ));
+    KTEST_UNWRAP(waiter, table.duplicate(task->owner_handle(), RIGHT_WAIT));
+    auto status = [](HandleId id) { return syscall_dispatch(ABI_SYS_TASK_STATUS, pack_handle(id), 0, 0, 0, 0, 0); };
+    auto wait   = [](HandleId id) {
+        return syscall_dispatch(ABI_SYS_OBJECT_WAIT, pack_handle(id), ABI_TASK_SIGNAL_TERMINATED, 500'000'000, 0, 0, 0);
+    };
+    KTEST_EXPECT_EQUAL(status(first), static_cast<uint64_t>(ktl::errc::would_block));
+    KTEST_EXPECT_EQUAL(status(waiter), static_cast<uint64_t>(ktl::errc::rights_violation));
+    KTEST_EXPECT_EQUAL(wait(second), static_cast<uint64_t>(ktl::errc::rights_violation));
+
+    KTEST_REQUIRE_TRUE(start_user_thread(task, finish, UserProgram::STACK_TOP - 2048).is_ok());
+    KTEST_EXPECT_EQUAL(wait(waiter), ABI_TASK_SIGNAL_TERMINATED);
+    KTEST_EXPECT_FALSE(blocked->waiters().has_waiters());
+    KTEST_REQUIRE_TRUE(task->state() == task_state::TERMINATED);
+    KTEST_EXPECT_ALL(task->thread_count() == 0, task->handles().count() == 0, task->aspace() == nullptr);
+    KTEST_EXPECT_EQUAL(wait(first), ABI_TASK_SIGNAL_TERMINATED);
+    KTEST_EXPECT_EQUAL(status(first), uint64_t{7});
+    KTEST_EXPECT_EQUAL(status(second), uint64_t{7});
+    KTEST_EXPECT_EQUAL(status(first), uint64_t{7});
+    KTEST_EXPECT_TRUE(table.close(first).is_ok());
+    KTEST_EXPECT_TRUE(table.close(second).is_ok());
+    KTEST_EXPECT_TRUE(table.close(waiter).is_ok());
+
+    // The child can still create a worker after the launcher's handles close. Its initial
+    // thread then exits with a different status while that worker is parked.
+    KTEST_REQUIRE_TRUE(child_port->waiters().has_waiters());
+    KTEST_UNWRAP(sibling, start_user_thread(child, UserProgram::BASE, UserProgram::STACK_TOP - 1024));
+    auto worker_port = parked_port(*child, sibling.index + 1);
+    KTEST_REQUIRE_TRUE(child_port->bind(task, 0, Task::SIGNAL_TERMINATED).is_ok());
+    KTEST_YIELD_UNTIL(child->signals() & Task::SIGNAL_TERMINATED);
+    KTEST_EXPECT_FALSE(worker_port->waiters().has_waiters());
+    KTEST_EXPECT_EQUAL(child->exit_code(), uint64_t{NATIVE_STATUS});
+}
+
+KTEST_CASE(user_task_competing_stop) {
+    using namespace kernel::obj;
+    // Hold a thread between admission and enqueue so both requests precede final teardown.
+    auto compete = [](bool kill_first) {
+        auto task = ktl::make_ref<Task>();
+        KTEST_REQUIRE_TRUE(task);
+        task->set_state(task_state::RUNNING);
+        KTEST_UNWRAP(pending, thread_create_in(task, "in-flight", [](void*) {}, nullptr));
+        auto& table = kernel_task()->handles();
+        KTEST_UNWRAP(id, table.insert(task, RIGHT_READ | RIGHT_WRITE | RIGHT_WAIT));
+        auto syscall = [&](uint64_t nr) { return syscall_dispatch(nr, pack_handle(id), 0, 0, 0, 0, 0); };
+        auto kill    = [&] { KTEST_EXPECT_EQUAL(syscall(ABI_SYS_TASK_KILL), uint64_t{0}); };
+        auto leave   = [&] { KTEST_EXPECT_TRUE(task->stop_threads(ABI_TASK_EXIT_EXITED, UINT32_MAX).is_ok()); };
+        if (kill_first) {
+            kill();
+        } else {
+            leave();
+        }
+        KTEST_EXPECT_TRUE(pending->killed());
+        KTEST_EXPECT_ERR(task->add_thread(ktl::make_ref<Thread>(task)), ktl::errc::invalid_operation);
+        if (kill_first) {
+            leave();
+        } else {
+            kill();
+        }
+        KTEST_EXPECT_EQUAL(syscall(ABI_SYS_OBJECT_WAIT), uint64_t{0});
+        KTEST_EXPECT_EQUAL(syscall(ABI_SYS_TASK_STATUS), static_cast<uint64_t>(ktl::errc::would_block));
+        KTEST_REQUIRE_TRUE(thread_enqueue(pending).is_ok());
+        KTEST_YIELD_UNTIL(task->signals() & Task::SIGNAL_TERMINATED);
+        const uint64_t expected = kill_first ? ABI_TASK_EXIT_KILLED << 32 : UINT32_MAX;
+        KTEST_EXPECT_EQUAL(syscall(ABI_SYS_TASK_STATUS), expected);
+        kill();
+        KTEST_EXPECT_EQUAL(syscall(ABI_SYS_TASK_STATUS), expected);
+        KTEST_EXPECT_TRUE(table.close(id).is_ok());
+    };
+    compete(false);
+    compete(true);
+}
 
 KTEST_CASE(user_task_lifecycle) {
     kernel::testing::UserProgram program;
@@ -355,11 +468,7 @@ KTEST_CASE(coordinator_rejects_corrupt_initrd) {
     for (const auto& child : children) { KTEST_EXPECT_FALSE(static_cast<bool>(child)); }
 }
 
-// Task kill against a genuinely blocked native victim: it creates an empty port and parks its
-// only thread in port_wait forever, so nothing but the kill can end it. The kill must find the thread
-// parked on the port's wait queue, claim it, and force it out through the syscall boundary; the
-// task then tears down completely and reports the killed cause. Timing-independent: a kill landing
-// before echo reaches its wait still marks the thread, which then refuses to park.
+// An empty port will never wake this victim on its own.
 KTEST_CASE(user_task_kill_blocked) {
     using namespace kernel::obj;
     namespace sys = kernel::syscall;
@@ -373,17 +482,18 @@ KTEST_CASE(user_task_kill_blocked) {
     uint64_t keeper     = syscall_dispatch(sys::SYS_HANDLE_DUPLICATE, owner, RIGHT_READ | RIGHT_WAIT, 0, 0, 0, 0);
     KTEST_REQUIRE_TRUE(static_cast<int64_t>(keeper) >= 0);
 
-    // Let the fixture reach its port wait so the interesting path -- claiming a parked thread -- is the
-    // one usually taken.
-    for (int i = 0; i < 50 && task->state() != task_state::TERMINATED; ++i) { sleep_ticks(1); }
-    KTEST_REQUIRE_TRUE(task->state() == task_state::RUNNING);
-
-    KTEST_EXPECT_TRUE(syscall_dispatch(sys::SYS_TASK_KILL, owner, 0, 0, 0, 0, 0) == 0);
+    auto port = parked_port(*task);
+    KTEST_UNWRAP(writer, kernel_task()->handles().duplicate(task->owner_handle(), RIGHT_WRITE));
+    KTEST_EXPECT_EQUAL(syscall_dispatch(sys::SYS_TASK_KILL, pack_handle(writer), 0, 0, 0, 0, 0), uint64_t{0});
 
     for (int i = 0; i < 2000 && task->state() != task_state::TERMINATED; ++i) { sleep_ticks(1); }
     KTEST_REQUIRE_TRUE(task->state() == task_state::TERMINATED);
     KTEST_EXPECT_EQUAL(task->thread_count(), 0u);
     KTEST_EXPECT_TRUE(task->aspace() == nullptr);
+    KTEST_EXPECT_FALSE(port->waiters().has_waiters());
+    KTEST_EXPECT_EQUAL(syscall_dispatch(sys::SYS_TASK_STATUS, pack_handle(writer), 0, 0, 0, 0, 0),
+                       static_cast<uint64_t>(ktl::errc::rights_violation));
+    KTEST_EXPECT_TRUE(kernel_task()->handles().close(writer).is_ok());
 
     uint64_t sig = syscall_dispatch(sys::SYS_OBJECT_WAIT, keeper, sys::TASK_SIGNAL_TERMINATED, 0, 0, 0, 0);
     KTEST_EXPECT_TRUE((sig & sys::TASK_SIGNAL_TERMINATED) != 0);
@@ -396,7 +506,7 @@ KTEST_CASE(user_task_kill_blocked) {
     KTEST_EXPECT_TRUE(syscall_dispatch(sys::SYS_TASK_KILL, keeper, 0, 0, 0, 0, 0) ==
                       static_cast<uint64_t>(ktl::errc::rights_violation));
     KTEST_EXPECT_TRUE(task_kill(task).is_ok());
-    KTEST_EXPECT_TRUE(task->exit_code() >> 32 == sys::TASK_EXIT_KILLED);
+    KTEST_EXPECT_EQUAL(syscall_dispatch(sys::SYS_TASK_STATUS, keeper, 0, 0, 0, 0, 0), status);
 
     KTEST_EXPECT_TRUE(syscall_dispatch(sys::SYS_HANDLE_CLOSE, keeper, 0, 0, 0, 0, 0) == 0);
 }
@@ -482,18 +592,29 @@ KTEST_CASE(object_wait_syscall) {
 }
 
 KTEST_CASE(user_task_unresolved_fault_terminates_task) {
+    using namespace kernel::obj;
     kernel::testing::UserProgram program;
     program.fault();
-    auto created = program.start("ufault");
-    KTEST_REQUIRE_TRUE(created.is_ok());
-    ktl::ref<Task> task = created.unwrap();
-
-    for (int i = 0; i < 2000 && task->state() != task_state::TERMINATED; ++i) { sleep_ticks(1); }
+    KTEST_UNWRAP(task, program.start("ufault"));
+    KTEST_YIELD_UNTIL(task->signals() & Task::SIGNAL_TERMINATED);
 
     KTEST_REQUIRE_TRUE(task->state() == task_state::TERMINATED);
     KTEST_EXPECT_EQUAL(task->thread_count(), 0u);
     KTEST_EXPECT_TRUE(task->aspace() == nullptr);
-    KTEST_EXPECT_TRUE(task->exit_code() >> 32 == kernel::syscall::TASK_EXIT_FAULTED);
+    auto& table = kernel_task()->handles();
+    KTEST_UNWRAP(reader, table.insert(task, RIGHT_READ));
+    auto status       = [&] { return syscall_dispatch(ABI_SYS_TASK_STATUS, pack_handle(reader), 0, 0, 0, 0, 0); };
+    const auto result = status();
+    KTEST_EXPECT_EQUAL(result >> 32, ABI_TASK_EXIT_FAULTED);
+#if defined(ARCH_X86_64)
+    KTEST_EXPECT_EQUAL(static_cast<uint32_t>(result), 14u);  // #PF
+#elif defined(ARCH_RISCV64)
+    KTEST_EXPECT_EQUAL(static_cast<uint32_t>(result), 15u);  // Store page fault
+#endif
+    KTEST_EXPECT_EQUAL(status(), result);
+    KTEST_EXPECT_TRUE(table.close(reader).is_ok());
+    // The abandoned fault stack must not pin the task after observers release their handles.
+    KTEST_YIELD_UNTIL(task.ref_count() == 1);
     // Returning a passing test result makes the harness wait for the next shell-ready record,
     // proving the kernel remained live and the shell stayed reachable after the fault.
 }

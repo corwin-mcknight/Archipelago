@@ -62,7 +62,10 @@ void __crt_start(char* ipc_base, size_t ipc_size) {
     sys_exit((unsigned int)main());
 }
 
-void sys_exit(uint64_t status) { syscall1(ABI_SYS_EXIT, status); }
+void sys_exit(uint64_t status) {
+    (void)syscall1(ABI_SYS_EXIT, status);
+    __builtin_unreachable();
+}
 void sys_yield(void) { syscall1(ABI_SYS_YIELD, 0); }
 void sys_sleep(uint64_t ticks) { syscall1(ABI_SYS_SLEEP, ticks); }
 

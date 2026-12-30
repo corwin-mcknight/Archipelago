@@ -54,18 +54,48 @@ bool launch(uint64_t file, uint32_t expected) {
     return receive(ABI_BOOTSTRAP_HANDLE, header.opcode, header.txid, expected, nullptr, STARTUP_TIMEOUT_NS) == HEADER;
 }
 
+// The probe sends a read-only task handle and waits for its main return value.
+bool check_return(uint64_t image, int status) {
+    Endpoint peer, task;
+    if (!launch(image, 0) ||
+        receive(ABI_BOOTSTRAP_HANDLE, ABI_COORD_OP_CONNECTION, 0, 0, &peer, STARTUP_TIMEOUT_NS) !=
+            HEADER + sizeof(PROBE_READY) - 1 ||
+        !bytes_equal(HEADER, PROBE_READY, sizeof(PROBE_READY) - 1) ||
+        sys_is_error(sys_object_wait(peer.handle, ABI_CHANNEL_SIGNAL_READABLE, WAIT_NS)) ||
+        sys_channel_recv(peer.handle, 0, 0, HANDLES_AT, 1) != (uint64_t{1} << 32)) {
+        return false;
+    }
+    task.handle = field<uint64_t>(HANDLES_AT);
+    SysTaskResult result{UINT32_MAX, UINT32_MAX};
+    if (static_cast<int64_t>(sys_task_result(task.handle, &result)) != ABI_ERR_WOULD_BLOCK ||
+        result.cause != UINT32_MAX || result.status != UINT32_MAX) {
+        return false;
+    }
+    sys_copy_out(0, &status, sizeof(status));
+    if (sys_channel_send(peer.handle, 0, sizeof(status), 0, 0)) { return false; }
+    for (int i = 0; i < 500; ++i) {
+        const auto error = sys_task_result(task.handle, &result);
+        if (static_cast<int64_t>(error) != ABI_ERR_WOULD_BLOCK) {
+            SysTaskResult again{};
+            return !error && result.cause == ABI_TASK_EXIT_EXITED && result.status == static_cast<uint32_t>(status) &&
+                   !sys_task_result(task.handle, &again) && again.cause == result.cause &&
+                   again.status == result.status;
+        }
+        sys_sleep(1);
+    }
+    return false;
+}
+
 bool launch_probe(uint64_t root, uint64_t text) {
-    Endpoint probe, peer, empty;
+    Endpoint probe, empty;
     uint64_t size;
     if (!snapshot(root, empty, size) || size != 0) { return false; }
     constexpr auto parent = ABI_BOOTSTRAP_HANDLE;
     // A rejected text file must leave init and the loader usable for the next request.
     return launch(text, static_cast<uint32_t>(ABI_ERR_INVALID_OPERATION)) && open(root, "boot/bin/probe", &probe) &&
            send(parent, ABI_COORD_OP_REGISTER, 11, sys_stage(HEADER, PROBE_READY)) &&
-           receive(parent, ABI_COORD_OP_REGISTER, 11, 0) == HEADER && launch(probe.handle, 0) &&
-           receive(parent, ABI_COORD_OP_CONNECTION, 0, 0, &peer, STARTUP_TIMEOUT_NS) ==
-               HEADER + sizeof(PROBE_READY) - 1 &&
-           bytes_equal(HEADER, PROBE_READY, sizeof(PROBE_READY) - 1);
+           receive(parent, ABI_COORD_OP_REGISTER, 11, 0) == HEADER && check_return(probe.handle, 0) &&
+           check_return(probe.handle, -1);
 }
 
 bool writable_hello(uint64_t root) {

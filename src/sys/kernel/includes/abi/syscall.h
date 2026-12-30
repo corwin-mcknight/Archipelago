@@ -11,7 +11,7 @@
 // two forms cannot diverge.
 
 // The syscall number names the operation; a handle argument names the object it acts on.
-#define ABI_SYS_EXIT 0ull /* arg0 = exit status; the low 32 bits are recorded on the task */
+#define ABI_SYS_EXIT 0ull /* stop all threads of the calling task, recording the low 32 bits of arg0 */
 #define ABI_SYS_YIELD 1ull
 #define ABI_SYS_SLEEP 2ull /* arg0 = kernel ticks */
 // arg0 = offset into this thread's IPC buffer, arg1 = byte count. Returns bytes written, or a
@@ -142,9 +142,9 @@
 // awake, and each exits at its next kernel boundary; the task never executes another user
 // instruction after the mark is observed. Kill on an already-terminated task is a no-op.
 //
-// Status is readable once the task has fully terminated (TASK_SIGNAL_TERMINATED asserted); before
-// that it returns the would_block error. The value packs the exit cause in the high 32 bits and,
-// for a normal exit, the status word SYS_EXIT carried in the low 32.
+// Status is readable repeatedly after TASK_SIGNAL_TERMINATED. Earlier reads return would_block.
+// The high 32 bits hold the first cause. The low 32 hold the voluntary status, zero for a kill,
+// or the architecture fault code. Exiting solely via THREAD_EXIT leaves the default EXITED(0).
 #define ABI_SYS_TASK_KILL 15ull /* arg0 = task handle (needs the write right). Returns 0. */
 #define ABI_SYS_TASK_STATUS                             \
     16ull /* arg0 = task handle (needs the read right). \

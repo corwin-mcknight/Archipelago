@@ -12,6 +12,8 @@ A single switch invokes operation handlers in the [syscalls directory](../../src
 
 Every handler return reaches the same termination check, including unknown syscall numbers. The dispatcher releases its thread reference before a terminating syscall switches away, because thread exit abandons the syscall stack without unwinding it.
 
+`SYS_EXIT` requests [task-wide termination](Task%20Model.md#termination). `SYS_THREAD_EXIT` ends just the calling thread. Task handles grant independent rights to wait for termination, read the [result](../Kernel/Tasks.md#teardown) and request a kill.
+
 ### Buffered arguments
 
 Payload buffers are offsets and lengths into the calling thread's pinned IPC buffer. The [checked range implementation](../../src/sys/kernel/task/ipc_range.cpp) rejects invalid buffers and out-of-bounds or overflowing ranges, then copies across backing frames in bounded page chunks. An empty range at the end of a valid buffer is allowed and touches no frames. A range borrows the backing for the duration of the operation.
@@ -30,7 +32,7 @@ Userspace can write debugging output through `SYS_WRITE` and exchange byte strea
 
 ## Planned extensions
 
-The [Capability Registry](Capability%20Registry.md) needs an explicit kernel interface independent of bootstrap channels. [Per-message sender attribution](Entitlements.md#requests-and-delegated-resources) and [task-wide exit](Task%20Model.md#application-lifetime) also extend the current ABI. Ordinary applications request execution from a userspace service.
+The [Capability Registry](Capability%20Registry.md) needs an explicit kernel interface independent of bootstrap channels. [Per-message sender attribution](Entitlements.md#requests-and-delegated-resources) also extends the current ABI. Ordinary applications request execution from a userspace service.
 
 The interactive shell already receives [standard streams](Standard%20Streams.md). Foreground sharing extends that mechanism to applications without requiring a dedicated console server.
 

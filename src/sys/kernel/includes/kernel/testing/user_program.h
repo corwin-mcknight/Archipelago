@@ -11,8 +11,12 @@ namespace kernel::testing {
 // executable-format parsing is exercised in userspace and in the host parser tests.
 class UserProgram {
    public:
+    static constexpr uintptr_t BASE      = 0x400000;
+    static constexpr uintptr_t STACK_TOP = 0x801000;
+
     const uint8_t* data() const { return m_bytes; }
     size_t size() const { return m_size; }
+    uintptr_t next_entry() const { return BASE + m_size; }
 
     void syscall(uint32_t number, uint32_t arg = 0) {
 #if defined(ARCH_X86_64)
@@ -64,7 +68,7 @@ class UserProgram {
 #endif
     }
 
-    ktl::result<ktl::ref<sched::Task>> start(const char* name) {
+    ktl::result<ktl::ref<sched::Task>> start(const char* name, ktl::ref<obj::Channel>* parent = nullptr) {
         sched::TaskConstruction pending;
         size_t length = 0;
         while (name[length]) { ++length; }
@@ -77,12 +81,12 @@ class UserProgram {
         auto frame = memory->resident_frame(0);
         if (!frame) { return ktl::err(ktl::errc::oom); }
         mm::copy_to_frame(*frame, 0, m_bytes, m_size);
-        auto code = pending.map(*memory, 0, 0x400000, 4096, mm::vm_prot::READ | mm::vm_prot::EXECUTE);
+        auto code = pending.map(*memory, 0, BASE, 4096, mm::vm_prot::READ | mm::vm_prot::EXECUTE);
         if (code.is_err()) { return ktl::err(code.unwrap_err()); }
         mm::zero_frame(*frame);
-        auto stack = pending.map(*memory, 0, 0x800000, 4096, mm::vm_prot::READ | mm::vm_prot::WRITE);
+        auto stack = pending.map(*memory, 0, STACK_TOP - 4096, 4096, mm::vm_prot::READ | mm::vm_prot::WRITE);
         if (stack.is_err()) { return ktl::err(stack.unwrap_err()); }
-        return sched::start_prepared_user_task(name, pending.release(), 0x400000, 0x801000);
+        return sched::start_prepared_user_task(name, pending.release(), BASE, STACK_TOP, parent);
     }
 
    private:
