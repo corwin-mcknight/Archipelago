@@ -47,7 +47,8 @@ uint32_t Object::signals() const { return m_signals.load(ktl::memory_order::acqu
 void Object::signal_set(uint32_t bits) {
     uint32_t previous = m_signals.fetch_or(bits, ktl::memory_order::seq_cst);
     object_signal_wake(this);
-    if (m_bindings != nullptr) { port_notify(this, previous, previous | bits); }
+    // Pairs with Port::bind's publication followed by an asserted-signal check.
+    if (m_bound_ports.load() != nullptr) { port_notify(this, previous, previous | bits); }
 }
 void Object::signal_clear(uint32_t bits) { m_signals.fetch_and(~bits, ktl::memory_order::seq_cst); }
 

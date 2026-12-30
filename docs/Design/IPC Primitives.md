@@ -93,7 +93,7 @@ Each packet contains:
 - The signal bits that triggered the packet, with repeats before the dequeue coalesced in
 - Optional server-defined payload
 
-A binding holds a reference to its object, so a bound object stays alive until it is unbound.
+A binding holds a reference to its object, so a bound object stays alive until it is unbound. Only the atomic empty-list check runs outside the port lock. Delivery pins a live destination while holding that lock, then releases the lock before waking the consumer. Closing the final handle during the wake is safe. Port destruction unlinks each subscription under the same lock.
 The port becomes `READABLE` when it has pending packets.
 The process waits on the port handle rather than individual objects.
 

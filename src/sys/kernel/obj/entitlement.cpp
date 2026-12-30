@@ -135,7 +135,7 @@ void EntitlementSet::Membership::prune() {
     }
 }
 
-ktl::result<void> EntitlementSet::watch(Port& port, uint64_t key) {
+ktl::result<void> EntitlementSet::watch(const ktl::ref<Port>& port, uint64_t key) {
     synchronization::lock_guard guard(g_grant_lock);
     if (!m_use.changes) {
         auto event = ktl::make_ref<Event>();
@@ -144,7 +144,7 @@ ktl::result<void> EntitlementSet::watch(Port& port, uint64_t key) {
         m_use.next    = s_watched;
         s_watched     = &m_use;
     }
-    return port.bind(m_use.changes, key, ABI_ENTITLEMENT_SIGNAL_CHANGED);
+    return Port::bind(port, m_use.changes, key, ABI_ENTITLEMENT_SIGNAL_CHANGED);
 }
 
 EntitlementSet::~EntitlementSet() {

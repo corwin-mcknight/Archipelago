@@ -208,32 +208,32 @@ KTEST_CASE(entitlement_limits_fail_atomically) {
 }
 
 KTEST_CASE(entitlement_subscribers_coalesce_and_recover_independently) {
-    Port slow, fast;
+    auto slow = ktl::make_ref<Port>(), fast = ktl::make_ref<Port>();
     EntitlementSet set;
     KTEST_REQUIRE(set.declare(1, rule("camera"), false));
     KTEST_REQUIRE(set.seal());
     KTEST_REQUIRE(set.watch(slow, 41));
     KTEST_REQUIRE(set.watch(fast, 42));
     Port::Packet packet;
-    KTEST_EXPECT_FALSE(slow.dequeue(packet));
+    KTEST_EXPECT_FALSE(slow->dequeue(packet));
     for (uint32_t i = 0; i < 128; ++i) {
         KTEST_UNWRAP(source, Grant::create(2, rule("camera")));
         KTEST_REQUIRE(set.add(source));
-        KTEST_REQUIRE(fast.dequeue(packet));
+        KTEST_REQUIRE(fast->dequeue(packet));
         KTEST_EXPECT_ALL(packet.key == 42, packet.signals == ABI_ENTITLEMENT_SIGNAL_CHANGED);
         source->revoke();
-        KTEST_REQUIRE(fast.dequeue(packet));
-        KTEST_EXPECT_FALSE(fast.dequeue(packet));
+        KTEST_REQUIRE(fast->dequeue(packet));
+        KTEST_EXPECT_FALSE(fast->dequeue(packet));
     }
-    KTEST_REQUIRE(slow.dequeue(packet));
+    KTEST_REQUIRE(slow->dequeue(packet));
     KTEST_EXPECT_ALL(packet.key == 41, packet.signals == ABI_ENTITLEMENT_SIGNAL_CHANGED);
-    KTEST_EXPECT_FALSE(slow.dequeue(packet));
+    KTEST_EXPECT_FALSE(slow->dequeue(packet));
     KTEST_EXPECT_FALSE(allows(set, "camera", "frame"));
     KTEST_UNWRAP(again, Grant::create(2, rule("camera")));
     KTEST_REQUIRE(set.add(again));
-    KTEST_EXPECT_TRUE(slow.dequeue(packet));
-    KTEST_EXPECT_EQUAL(fast.unbind(42), 1u);
+    KTEST_EXPECT_TRUE(slow->dequeue(packet));
+    KTEST_EXPECT_EQUAL(fast->unbind(42), 1u);
     KTEST_REQUIRE(set.remove(again->id()));
-    KTEST_EXPECT_TRUE(slow.dequeue(packet));
-    KTEST_EXPECT_FALSE(fast.dequeue(packet));
+    KTEST_EXPECT_TRUE(slow->dequeue(packet));
+    KTEST_EXPECT_FALSE(fast->dequeue(packet));
 }

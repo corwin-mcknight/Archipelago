@@ -85,7 +85,7 @@ class EntitlementSet : public Object {
     ktl::result<void> add(const ktl::ref<Grant>& grant);
     ktl::result<void> remove(ObjectId grant_id);
     bool inspect(size_t index, abi_entitlement_info& info) const;
-    ktl::result<void> watch(Port& port, uint64_t key);
+    ktl::result<void> watch(const ktl::ref<Port>& port, uint64_t key);
 
     static ktl::result<void> register_type(TypeRegistry& registry) {
         return registry.register_type(TYPE_ID, "entitlement_set", DEFAULT_RIGHTS);

@@ -93,7 +93,7 @@ KTEST_CASE(user_task_worker_exit) {
     KTEST_REQUIRE_TRUE(child_port->waiters().has_waiters());
     KTEST_UNWRAP(sibling, start_user_thread(child, UserProgram::BASE, UserProgram::STACK_TOP - 1024));
     auto worker_port = parked_port(*child, sibling.index + 1);
-    KTEST_REQUIRE_TRUE(child_port->bind(task, 0, Task::SIGNAL_TERMINATED).is_ok());
+    KTEST_REQUIRE_TRUE(Port::bind(child_port, task, 0, Task::SIGNAL_TERMINATED).is_ok());
     KTEST_YIELD_UNTIL(child->signals() & Task::SIGNAL_TERMINATED);
     KTEST_EXPECT_FALSE(worker_port->waiters().has_waiters());
     KTEST_EXPECT_EQUAL(child->exit_code(), uint64_t{NATIVE_STATUS});
